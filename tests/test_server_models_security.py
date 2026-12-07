@@ -10,11 +10,11 @@ from unittest import mock
 
 from mighty_arena import __version__
 from mighty_arena.evaluator import analyze_declarer_contract, build_prior_games_briefing
-from mighty_arena.heuristic_bot import HeuristicBot
+from mighty_arena.heuristic_bot import HeuristicBot, choose_kitty_discard
 from mighty_arena.models import ModelInfo, ModelRunner, _resolve_binary, _run_cmd
 from mighty_arena.orchestrator import MatchOrchestrator
 from mighty_arena.prompts import build_trick_prompt
-from mighty_arena.rules import TrickPlay, deal_game
+from mighty_arena.rules import TrickPlay, deal_game, sort_hand
 from mighty_arena.server import ArenaServer
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -373,6 +373,46 @@ class TestBayesNashBiddingAndDefense(unittest.TestCase):
         h_line2 = next(line for line in p2.splitlines() if line.startswith("TRICK HIERARCHY:"))
         self.assertLess(h_line2.index("Mighty"), h_line2.index("JOKER"))
         self.assertLess(h_line2.index("JOKER"), h_line2.index("Trump("))
+
+    def test_bimodal_kitty_upgrade_and_5card_overcall_over_13(self):
+        # 1. Upgrading into 4 spades + singleton CA + heart void should support >=14 contract
+        st1 = deal_game(1, 0, seed=896083858)
+        h2_13 = sort_hand(list(st1.hands[2]) + st1.kitty, "D")
+        disc = choose_kitty_discard(h2_13, "D", 13)
+        rem10 = [c for c in h2_13 if c not in disc]
+        ca = analyze_declarer_contract(rem10, "D", 13, discarded_pts=0, post_kitty=True)
+        self.assertGreaterEqual(ca["best_contract"], 14)
+
+        # 2. 5-card diamond hand + HA + CK overcalls 13S rather than folding due to defense vulnerability
+        st2 = deal_game(2, 1, seed=12110173)
+        st2.phase = "bidding"
+        st2.trump = "S"
+        st2.contract = 13
+        st2.highest_bidder = 2
+        st2.bid_history = [{"seat": 2, "action": "bid", "suit": "S", "contract": 13}]
+        bid = HeuristicBot.choose_bid(st2, 3)
+        self.assertEqual(bid["action"], "bid")
+        self.assertEqual(bid["suit"], "D")
+        self.assertEqual(bid["contract"], 14)
+
+    def test_table_talk_concise_cap(self):
+        async def _run():
+            with tempfile.TemporaryDirectory() as tmpdir:
+                orch = MatchOrchestrator(runs_dir=tmpdir)
+                orch.seat_models = ["opencode:test/verbose"] + ["mock:heuristic"] * 4
+                orch.seat_names = ["VerboseBot"] + [f"M{i}" for i in range(1, 5)]
+                orch.game_num = 1
+
+                async def _long_chat(*args, **kwargs):
+                    long_msg = "아 오늘 패 정말 대박이네요ㅋㅋ " * 10
+                    return json.dumps({"action": "pass", "chat": long_msg, "thought": "ok"}), "sid"
+
+                orch.runner.call = _long_chat  # type: ignore[method-assign]
+                await orch._call_seat(0, "prompt", lambda: {"action": "pass"})
+                self.assertEqual(len(orch.chat_log), 1)
+                self.assertLessEqual(len(orch.chat_log[0]["chat"]), 60)
+
+        asyncio.run(_run())
 
 
 class TestArenaServerHTTPAndSSE(unittest.TestCase):

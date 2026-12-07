@@ -27,7 +27,7 @@ def _norm_cdf(x: float) -> float:
     return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
 
 
-def _hand_expected_mean_and_std(
+def _hand_expected_mean_and_ctrl(
     hand_10: list[str],
     trump: str,
     is_no_friend: bool,
@@ -35,7 +35,7 @@ def _hand_expected_mean_and_std(
     rival_bidders: int = 0,
     rival_max_contract: int = 0,
 ) -> tuple[float, float]:
-    """Estimate mean and std of Ruling Party trick points for a declarer hand."""
+    """Estimate expected Ruling trick points and control-snowball probability p_ctrl."""
     mighty = mighty_card(trump)
     has_mighty = mighty in hand_10
     has_joker = JOKER in hand_10
@@ -43,12 +43,15 @@ def _hand_expected_mean_and_std(
     suit_counts = {s: 0 for s in SUITS}
     off_aces = 0
     off_protected_kings = 0.0
+    singleton_aces = 0.0
+    side_run_bonus = 0.0
     trump_honors = 0.0
     nt_run_bonus = 0.0
 
     for s in SUITS:
         sc = [c for c in hand_10 if card_suit(c) == s and c != mighty]
-        suit_counts[s] = len(sc)
+        cnt = len(sc)
+        suit_counts[s] = cnt
         ranks = {card_rank(c) for c in sc}
         if trump == "NT":
             if "A" in ranks:
@@ -56,30 +59,46 @@ def _hand_expected_mean_and_std(
                 if "K" in ranks:
                     off_protected_kings += 1.0
                     if "Q" in ranks:
-                        nt_run_bonus += 0.70 + max(0, len(sc) - 3) * 0.45
-                elif len(sc) >= 4:
-                    nt_run_bonus += 0.35
-            elif "K" in ranks and len(sc) >= 3:
-                nt_run_bonus += 0.30
+                        nt_run_bonus += 0.75 + max(0, cnt - 3) * 0.45
+                elif cnt >= 4:
+                    nt_run_bonus += 0.35 * (cnt - 2)
+            elif "K" in ranks and cnt >= 3:
+                off_protected_kings += 0.35
         else:
             if s == trump:
-                if "A" in ranks:
-                    trump_honors += 1.9
-                if "K" in ranks:
-                    trump_honors += 1.35
-                if "Q" in ranks:
-                    trump_honors += 0.85
-                if "J" in ranks:
-                    trump_honors += 0.35
+                for rk, w in (("A", 1.9), ("K", 1.35), ("Q", 0.85), ("J", 0.35), ("10", 0.15)):
+                    if rk in ranks:
+                        trump_honors += w
             else:
                 if "A" in ranks:
                     off_aces += 1
-                    if "K" in ranks:
+                    if cnt == 1:
+                        singleton_aces += 1.0  # Cashes T1 and immediately clears into a void
+                    elif "K" in ranks:
                         off_protected_kings += 1.0
-                elif "K" in ranks and len(sc) >= 3:
+                        if cnt == 2:
+                            singleton_aces += 0.5  # A-K doubleton clears into a void
+                elif "K" in ranks and cnt >= 3:
                     off_protected_kings += 0.35
+                if cnt >= 4:
+                    h_boost = 0.25 if any(r in ranks for r in ("A", "K", "Q")) else 0.10
+                    m_boost = 0.25 if (not has_mighty and card_suit(mighty) == s) else 0.0
+                    side_run_bonus += (cnt - 3) * (0.30 + h_boost + m_boost)
 
-    mean = 5.20 if post_kitty else 5.65
+    # Combinatorial 3-of-43 unseen kitty pickup expectation before kitty exchange
+    kitty_gain = 0.0
+    if not post_kitty:
+        if trump in SUITS:
+            unseen_t = max(
+                0,
+                13 - suit_counts[trump] - (1 if card_suit(mighty) == trump and has_mighty else 0),
+            )
+            kitty_gain += (3.0 * unseen_t / 43.0) * 0.72
+        unseen_sp = (0 if has_mighty else 1) + (0 if has_joker else 1)
+        unseen_ac = max(0, 3 - off_aces)
+        kitty_gain += (3.0 / 43.0) * (unseen_sp * 1.6 + unseen_ac * 0.8)
+
+    mean = 4.65 + kitty_gain
     if has_mighty and has_joker:
         mean += 3.55
     elif has_mighty:
@@ -94,13 +113,13 @@ def _hand_expected_mean_and_std(
     else:
         t_len = suit_counts.get(trump, 0)
         mean += max(0, t_len - 2) * 0.88 + trump_honors * 0.55
-        mean += off_aces * 1.00 + off_protected_kings * 0.45
-        voids = sum(1 for s in SUITS if s != trump and suit_counts[s] == 0)
-        short_weak = sum(1 for s in SUITS if s != trump and 1 <= suit_counts[s] <= 2)
+        mean += off_aces * 0.95 + off_protected_kings * 0.45 + side_run_bonus
+        eff_voids = sum(1 for s in SUITS if s != trump and suit_counts[s] == 0) + singleton_aces * 0.70
         if post_kitty:
-            mean += voids * 0.65
+            mean += eff_voids * 0.65
         else:
-            mean += voids * 0.45 + min(2, short_weak) * 0.25
+            short_weak = sum(1 for s in SUITS if s != trump and 1 <= suit_counts[s] <= 2)
+            mean += eff_voids * 0.48 + min(2, short_weak) * 0.35
 
     if not is_no_friend:
         if not has_mighty:
@@ -112,11 +131,33 @@ def _hand_expected_mean_and_std(
     else:
         mean -= 1.0
 
-    # Bayesian Auction Winner's Curse: rival bidders imply concentrated honors on Opposition
+    # Escalation-only Winner's Curse: single 13 opener does not trigger curse; multiple rivals or 14+ do
     if rival_bidders > 0:
-        mean -= 0.38 * rival_bidders + 0.15 * max(0, rival_max_contract - 13)
+        mean -= 0.25 * max(0, rival_bidders - 1) + 0.22 * max(0, rival_max_contract - 13)
 
     mean = max(5.0, min(19.2, mean))
+    p_ctrl = 1.0 / (1.0 + math.exp(-(mean - 14.2) / 1.55))
+    p_ctrl = max(0.05, min(0.95, p_ctrl))
+    return mean, p_ctrl
+
+
+def _hand_expected_mean_and_std(
+    hand_10: list[str],
+    trump: str,
+    is_no_friend: bool,
+    post_kitty: bool = False,
+    rival_bidders: int = 0,
+    rival_max_contract: int = 0,
+) -> tuple[float, float]:
+    """Compatibility wrapper returning (expected_mean, approximate_std)."""
+    mean, _ = _hand_expected_mean_and_ctrl(
+        hand_10,
+        trump,
+        is_no_friend,
+        post_kitty=post_kitty,
+        rival_bidders=rival_bidders,
+        rival_max_contract=rival_max_contract,
+    )
     std = 2.80 if trump == "NT" else (2.65 if post_kitty else 2.95)
     return mean, std
 
@@ -133,9 +174,9 @@ def analyze_declarer_contract(
     rival_bidders: int = 0,
     rival_max_contract: int = 0,
 ) -> dict[str, Any]:
-    """Deterministic Gaussian CDF risk-return EV analysis for declarer's contract."""
+    """Deterministic Two-Regime Bimodal CDF risk-return EV analysis for declarer's contract."""
     del trials, seed  # kept for backward call compatibility
-    mean, std = _hand_expected_mean_and_std(
+    mean, p_ctrl = _hand_expected_mean_and_ctrl(
         hand_10,
         actual_trump,
         is_no_friend,
@@ -147,11 +188,23 @@ def analyze_declarer_contract(
     if post_kitty and discarded_pts > 0:
         mean = min(mean, max_pts - 0.3)
 
+    delta = 3.2 if actual_trump == "NT" else (5.0 if post_kitty else 5.2)
+    mu_hi = min(max_pts - 0.2, mean + (1.0 - p_ctrl) * delta)
+    mu_lo = max(3.0, mean - p_ctrl * delta)
+    sig_hi = 1.55 if post_kitty else 1.70
+    sig_lo = 1.90 if post_kitty else 2.10
+
     probs: list[tuple[int, float]] = []
     for pts in range(0, max_pts + 1):
-        lo = -1e9 if pts == 0 else (pts - 0.5 - mean) / std
-        hi = 1e9 if pts == max_pts else (pts + 0.5 - mean) / std
-        probs.append((pts, max(0.0, _norm_cdf(hi) - _norm_cdf(lo))))
+        lo_h = -1e9 if pts == 0 else (pts - 0.5 - mu_hi) / sig_hi
+        hi_h = 1e9 if pts == max_pts else (pts + 0.5 - mu_hi) / sig_hi
+        p_h = max(0.0, _norm_cdf(hi_h) - _norm_cdf(lo_h))
+
+        lo_l = -1e9 if pts == 0 else (pts - 0.5 - mu_lo) / sig_lo
+        hi_l = 1e9 if pts == max_pts else (pts + 0.5 - mu_lo) / sig_lo
+        p_l = max(0.0, _norm_cdf(hi_l) - _norm_cdf(lo_l))
+
+        probs.append((pts, p_ctrl * p_h + (1.0 - p_ctrl) * p_l))
 
     base_min = 12 if actual_trump == "NT" else 13
     nt_mult = 2 if actual_trump == "NT" else 1

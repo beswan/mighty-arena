@@ -191,7 +191,7 @@ class OmniscientBot:
             )
             valid_entries = [
                 e for e in res["curve"]
-                if is_valid_bid(suit, e["contract"], state.trump, state.contract) and e["win_prob"] >= 0.42
+                if is_valid_bid(suit, e["contract"], state.trump, state.contract) and e["win_prob"] >= 0.36
             ]
             if not valid_entries:
                 continue

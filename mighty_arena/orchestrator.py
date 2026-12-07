@@ -541,7 +541,7 @@ class MatchOrchestrator:
                 prefix = f"[폴백: {fallback_reason[:90]}]"
                 result_obj["thought"] = f"{prefix} {orig_thought}".strip()
 
-        chat = format_cards_in_text(str(result_obj.get("chat") or "").strip()[:120])
+        chat = format_cards_in_text(str(result_obj.get("chat") or "").strip()[:60])
         thought = format_cards_in_text(str(result_obj.get("thought") or "").strip()[:300])
         if chat:
             self.chat_log.append(

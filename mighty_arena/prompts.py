@@ -21,7 +21,7 @@ from .rules import (
 )
 from .table_talk import SEAT_NICKNAMES, seat_tag
 
-CHAT_PLACEHOLDER = "<재치 있는 동아리방 입담·심리전 한마디 (단순 행동 중계 금지, 잠잠할 땐 빈 문자열)>"
+CHAT_PLACEHOLDER = "<짧은 동아리방 한마디 (15~35자, 단순 행동 중계 금지, 잠잠할 땐 \"\")>"
 
 CORE_FORMAT_RULE = (
     "[CORE RULES & OUTPUT]\n"
@@ -29,7 +29,7 @@ CORE_FORMAT_RULE = (
     "- Seats: S0=이재명, S1=트럼프, S2=시진핑, S3=푸틴, S4=마크롱. In Korean 'chat', address others naturally as '트럼프님', '마크롱님', etc. (friendly Mighty club-room vibe, NOT stiff political speeches).\n"
     "- Clock: 10s base + remaining 100s game bank. Timeout forces a RANDOM legal card (makes winning nearly impossible).\n"
     "- Output: Reply with ONLY one valid JSON object.\n"
-    "- Chat & Bluffing: 'chat' MUST be lively Korean Mighty club-room banter (동아리방 입담: teasing, groans, hype, Friend acting, fake-Friend sabotage, Back-Run/JokerCall taunts). NEVER write dry move narration like '패스합니다', '13♠ 부릅니다', or '♤5 냅니다' (moves are already visible on the table!; use \"\" only on totally uneventful filler plays). You MAY intentionally lie/bluff (pretend to be Friend, fake voids/strength, or bluff Mighty/Joker/JokerCall); note your deception intent in 'thought'.\n"
+    "- Chat & Bluffing: Keep 'chat' BRIEF & PUNCHY — at most ONE short Korean sentence/clause (~15-35 chars, half a line) in lively club-room banter, and output \"\" (silent) on ~50-60% of routine turns so table talk stays snappy! NEVER write dry move narration ('패스합니다', '13♠ 부릅니다', '♤5 냅니다') or multi-sentence monologues. You MAY intentionally lie/bluff (pretend to be Friend, fake voids/strength, or bluff Mighty/Joker/JokerCall); note your deception intent in 'thought'.\n"
     "- TABLE TALK REASONING: Factor 'Table talk' into your decisions (infer Friend identity, voids, or key cards), but cross-check claims against actual bids and plays since opponents may lie.\n"
     "- Thought/Plan: Write 'thought'/'plan' in whichever language is easiest for you to think and remember.\n"
     "- Card Notation: In 'chat'/'thought', use ♠ ♥ ♣ ◆ for point cards (10,J,Q,K,A) and ♤ ♡ ♧ ◇ for 2..9 (e.g. ♠A, ♧3). In JSON 'card' fields, use canonical IDs ('SA', 'C3', 'JOKER')."
@@ -43,13 +43,13 @@ BIDDING_PAYOUT_RULE = (
     "- Bidding Tactics:\n"
     "  * BID INFERENCE: Infer hand strength & suit length from bids (Trump bid = long Trump + honors/Mighty/Joker; NT = balanced Aces/Kings; early pass = weak).\n"
     "  * KITTY COMPRESSION: Discarding 3 weak/vulnerable cards creates voids for trump cuts—bid competitively rather than letting 13-14 pass uncontested.\n"
-    "  * BAYES-NASH & WINNER'S CURSE EV: Bid step-by-step (min valid contract) when EV(Bid) > EV(Pass), saving higher raises until AFTER seeing the 3 kitty cards. When multiple rivals bid 15+, remaining honors are concentrated against you (Winner's Curse)—if you hold defensive stoppers (Mighty, Joker, side Aces) rather than a dominant suit, PASS and profit on Opposition defense.\n"
+    "  * OPPORTUNITY COST & BIMODAL CONTROL: Winning the auction grants 3 kitty cards (+voids/trumps), and clearing trumps snowballs into 16-20 pts. Letting an opponent play a cheap 13-14 contract hurts your Pass EV (especially if your own 5+ card suit will get ruffed on defense)—compete step-by-step when EV(Bid) > EV(Pass) and raise post-kitty if EV rises. Apply Winner's Curse mainly when multiple rivals escalate to 15+; with balanced defensive stoppers (Mighty/Joker/side Aces) against 15+, passing profits on defense.\n"
     "  * PREEMPTIVE 13 BID: If no one has bid yet, opening 13 in a playable 4+ card suit with at least an honor/Ace forces stronger players behind you to bid 14+ or 13 NT (avoid 0-honor trash that risks Back-Run).\n"
     "  * FRIEND-DRAFT INCENTIVE: Passing with Mighty/Joker often gets you drafted as Friend (±S with no trump/kitty control); if you also have a playable suit, prefer bidding to seize kitty, trump choice, and +2S upside."
 )
 
 
-def _format_chat_log(chat_log: list[dict[str, Any]], limit: int = 8) -> str:
+def _format_chat_log(chat_log: list[dict[str, Any]], limit: int = 6) -> str:
     if not chat_log:
         return "(none)"
     recent = chat_log[-limit:]

@@ -195,11 +195,11 @@ def _auction_rivals(state: GameState, seat: int) -> tuple[int, int]:
 
 
 def _estimate_pass_ev(hand: list[str], state: GameState, seat: int) -> float:
-    """Estimate expected score delta of passing given Friend-draft probability and defensive stoppers."""
+    """Estimate expected score delta of passing given Friend-draft probability and defensive vulnerability."""
     if state.contract is None:
         rem_after = sum(1 for i in range(5) if i != seat and not state.passed[i])
         has_special = ("SA" in hand) or (JOKER in hand)
-        return (-0.55 if has_special else -0.40) * rem_after
+        return (-0.65 if has_special else -0.48) * rem_after
 
     opp_s = state.trump or "S"
     opp_c = state.contract
@@ -208,16 +208,28 @@ def _estimate_pass_ev(hand: list[str], state: GameState, seat: int) -> float:
     nt_m = 2 if opp_s == "NT" else 1
     off_aces = sum(1 for s in SUITS if s != opp_s and f"{s}A" in hand and f"{s}A" != opp_m)
     p_friend = 0.88 if opp_m in hand else (0.50 if JOKER in hand else min(0.35, 0.08 + 0.10 * off_aces))
-    opp_t_len = sum(1 for c in hand if card_suit(c) == opp_s) if opp_s in SUITS else 0
+    opp_t_len = (
+        sum(1 for c in hand if card_suit(c) == opp_s and c != opp_m)
+        if opp_s in SUITS
+        else 0
+    )
+    max_side_len = max(
+        (sum(1 for c in hand if card_suit(c) == s and c != opp_m) for s in SUITS if s != opp_s),
+        default=0,
+    )
+    def_vuln = 0.45 * max(0, max_side_len - 4) + (
+        0.35 if opp_s in SUITS and opp_t_len <= 1 else 0.0
+    )
     stoppers = (
         (1.25 if opp_m in hand else 0.0)
         + (1.05 if JOKER in hand else 0.0)
         + 0.55 * off_aces
         + (0.45 if opp_t_len >= 4 else 0.0)
+        - def_vuln
     )
-    base_u = 2.0 - 0.85 * (eff_c - 13)
-    u_if_friend = base_u + 0.30
-    u_if_opp = base_u - 0.75 * (stoppers - 0.70)
+    base_u = 2.35 - 0.85 * (eff_c - 13)
+    u_if_friend = base_u + 0.35
+    u_if_opp = base_u - 0.75 * (stoppers - 0.55)
     return p_friend * (nt_m * u_if_friend) + (1.0 - p_friend) * (-nt_m * u_if_opp)
 
 
@@ -269,20 +281,20 @@ class HeuristicBot:
             min_e = valid_entries[0]
             peak_e = max(valid_entries, key=lambda e: e["ev"])
             # Step-bid minimum legal increment, valuing post-kitty upgrade optionality
-            option_ev = 0.65 * min_e["ev"] + 0.35 * peak_e["ev"]
+            option_ev = 0.55 * min_e["ev"] + 0.45 * peak_e["ev"]
             if option_ev > raw_best_ev:
                 raw_best_ev = option_ev
                 raw_best_suit = suit
                 raw_best_c = min_e["contract"]
                 raw_best_wp = min_e["win_prob"]
-            if min_e["win_prob"] >= 0.35 and option_ev > best_option_ev:
+            if min_e["win_prob"] >= 0.30 and option_ev > best_option_ev:
                 best_option_ev = option_ev
                 best_suit = suit
                 best_contract = min_e["contract"]
                 best_wp = min_e["win_prob"]
 
         suit_syms = {"S": "♠", "D": "◆", "H": "♥", "C": "♣", "NT": "NT"}
-        min_floor = -0.8 if state.contract is not None else -99.0
+        min_floor = -2.2 if state.contract is not None else -99.0
         if best_suit and best_option_ev > max(pass_ev, min_floor):
             sym = suit_syms[best_suit]
             return {
@@ -303,7 +315,7 @@ class HeuristicBot:
             )
         elif raw_best_suit:
             pass_thought = (
-                f"승률 35% 미달로 패스 (최고 {raw_best_c}{suit_syms[raw_best_suit]}: "
+                f"승률 30% 미달로 패스 (최고 {raw_best_c}{suit_syms[raw_best_suit]}: "
                 f"승률 {raw_best_wp*100:.0f}%, EV {raw_best_ev:+.1f})"
             )
         else:
@@ -348,7 +360,7 @@ class HeuristicBot:
                 c = e["contract"]
                 if not is_valid_revision(old_t, old_c, cs, c):
                     continue
-                if c > min_c and e["win_prob"] < 0.48:
+                if c > min_c and e["win_prob"] < 0.36:
                     continue
                 eff_ev = e["ev"] - (1.0 if cs != old_t else 0.0)
                 if eff_ev > best_eff_ev:
