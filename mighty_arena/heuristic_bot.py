@@ -247,6 +247,10 @@ class HeuristicBot:
         best_contract = 0
         best_option_ev = -9999.0
         best_wp = 0.0
+        raw_best_suit: str | None = None
+        raw_best_c = 0
+        raw_best_ev = -9999.0
+        raw_best_wp = 0.0
 
         for suit in BID_SUITS:
             res = analyze_declarer_contract(
@@ -266,15 +270,21 @@ class HeuristicBot:
             peak_e = max(valid_entries, key=lambda e: e["ev"])
             # Step-bid minimum legal increment, valuing post-kitty upgrade optionality
             option_ev = 0.65 * min_e["ev"] + 0.35 * peak_e["ev"]
+            if option_ev > raw_best_ev:
+                raw_best_ev = option_ev
+                raw_best_suit = suit
+                raw_best_c = min_e["contract"]
+                raw_best_wp = min_e["win_prob"]
             if min_e["win_prob"] >= 0.35 and option_ev > best_option_ev:
                 best_option_ev = option_ev
                 best_suit = suit
                 best_contract = min_e["contract"]
                 best_wp = min_e["win_prob"]
 
+        suit_syms = {"S": "♠", "D": "◆", "H": "♥", "C": "♣", "NT": "NT"}
         min_floor = -0.8 if state.contract is not None else -99.0
         if best_suit and best_option_ev > max(pass_ev, min_floor):
-            sym = {"S": "♠", "D": "◆", "H": "♥", "C": "♣", "NT": "NT"}[best_suit]
+            sym = suit_syms[best_suit]
             return {
                 "action": "bid",
                 "suit": best_suit,
@@ -286,10 +296,23 @@ class HeuristicBot:
                 ),
             }
 
+        if best_suit:
+            pass_thought = (
+                f"입찰 기대값 부족으로 패스 (최고 {best_contract}{suit_syms[best_suit]}: "
+                f"승률 {best_wp*100:.0f}%, EV {best_option_ev:+.1f} <= 패스 {pass_ev:+.1f})"
+            )
+        elif raw_best_suit:
+            pass_thought = (
+                f"승률 35% 미달로 패스 (최고 {raw_best_c}{suit_syms[raw_best_suit]}: "
+                f"승률 {raw_best_wp*100:.0f}%, EV {raw_best_ev:+.1f})"
+            )
+        else:
+            pass_thought = "추가 입찰 불가 (최고 공약 도달)"
+
         return {
             "action": "pass",
             "chat": talk_bid(state, seat, "pass"),
-            "thought": f"입찰 기대값 부족 (최대 EV {best_option_ev:+.1f} <= 패스 {pass_ev:+.1f})",
+            "thought": pass_thought,
         }
 
     @staticmethod

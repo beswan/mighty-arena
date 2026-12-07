@@ -485,10 +485,13 @@ class TestOrchestratorMockGame(unittest.TestCase):
         st.phase = "bidding"
         st.contract = None
         st.trump = None
-        # 0-honor trash must NOT bid reckless 13
+        # 0-honor trash must NOT bid reckless 13, and thought must show real stats (never -9999)
         st.hands[1] = ["S9", "S8", "S7", "S6", "D2", "D3", "H2", "H3", "C2", "C4"]
         b_trash = HeuristicBot.choose_bid(st, 1)
         self.assertEqual(b_trash["action"], "pass")
+        self.assertNotIn("-9999", b_trash["thought"])
+        self.assertIn("승률", b_trash["thought"])
+        self.assertIn("EV", b_trash["thought"])
 
         # Playable 5-card suit with honors + side Ace -> opens 13S
         st.hands[1] = ["SK", "SJ", "S9", "S8", "S6", "DA", "D3", "H4", "C5", "C2"]
