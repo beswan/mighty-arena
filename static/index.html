@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mighty Arena v1.0.0 — 5-AI 관전 테이블</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">♠</span>
+      <div>
+        <h1>Mighty Arena <small id="app-version">v1.0.0</small></h1>
+        <span class="subtitle">5-AI 실시간 마이티 관전 서버</span>
+      </div>
+    </div>
+    <div class="controls">
+      <button id="btn-setup" class="btn primary">새 매치 설정</button>
+      <button id="btn-pause" class="btn">일시정지</button>
+      <button id="btn-resume" class="btn hidden">재개</button>
+      <button id="btn-next" class="btn hidden">다음 판</button>
+      <button id="btn-stop" class="btn danger">중지</button>
+      <label class="toggle-label">
+        <input type="checkbox" id="chk-reveal-hands" checked />
+        <span>패 공개</span>
+      </label>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="table-area">
+      <div class="felt-table">
+        <!-- 5 Seats positioned around the oval -->
+        <div id="seat-0" class="seat-card seat-pos-0"></div>
+        <div id="seat-1" class="seat-card seat-pos-1"></div>
+        <div id="seat-2" class="seat-card seat-pos-2"></div>
+        <div id="seat-3" class="seat-card seat-pos-3"></div>
+        <div id="seat-4" class="seat-card seat-pos-4"></div>
+
+        <!-- Center info, suit hierarchy, current trick & unplayed cards -->
+        <div class="center-cluster">
+          <div id="ruling-cards-panel" class="ruling-cards-panel">
+            <div class="unplayed-title">여당 획득 점수</div>
+            <div id="ruling-cards-list" class="ruling-cards-list">-</div>
+            <div class="discarded-section">
+              <div class="unplayed-title discarded-title">버린 바닥 3장</div>
+              <div id="discarded-cards-list" class="ruling-cards-list">-</div>
+            </div>
+          </div>
+          <div class="center-felt">
+            <div class="match-meta">
+              <span id="meta-game">대기 중</span>
+              <span id="meta-phase" class="badge">IDLE</span>
+            </div>
+            <div class="contract-box">
+              <div id="contract-text">공약: -</div>
+              <div id="friend-text">프렌드: -</div>
+              <div id="score-bar">여당 0 : 0 야당</div>
+              <div id="suit-order" class="suit-order">기루다: -  |  선공: -</div>
+              <div id="claim-banner" class="claim-banner hidden"></div>
+            </div>
+            <div id="current-trick" class="current-trick"></div>
+          </div>
+          <div id="unplayed-panel" class="unplayed-panel">
+            <div class="unplayed-title">미출현 카드</div>
+            <div id="unplayed-list" class="unplayed-list"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <aside class="sidebar">
+      <div class="tabs">
+        <button class="tab active" data-tab="live">토크 &amp; 사고</button>
+        <button class="tab" data-tab="tricks">트릭 기록</button>
+        <button class="tab" data-tab="scores">점수표 &amp; 피드백</button>
+      </div>
+      <div id="tab-live" class="tab-panel active dual-panel">
+        <div class="dual-pane">
+          <div class="pane-title">💬 테이블 토크</div>
+          <div id="live-chat" class="pane-body"></div>
+        </div>
+        <div class="dual-pane">
+          <div class="pane-title">💭 사고 · 고민 (Ponder)</div>
+          <div id="live-thoughts" class="pane-body"></div>
+        </div>
+      </div>
+      <div id="tab-tricks" class="tab-panel"></div>
+      <div id="tab-scores" class="tab-panel"></div>
+    </aside>
+  </main>
+
+  <!-- Setup Modal -->
+  <div id="setup-modal" class="modal hidden">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2>5인 AI 모델 매치 설정</h2>
+        <button id="btn-close-setup" class="btn-icon">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="setup-toolbar">
+          <button id="btn-random-5" class="btn">랜덤 5종 선택</button>
+          <button id="btn-refresh-models" class="btn">모델 목록 새로고침</button>
+          <span id="model-count" class="muted"></span>
+        </div>
+        <div id="seat-selectors" class="seat-selectors"></div>
+        <div class="setup-options">
+          <label><input type="checkbox" id="opt-ponder" checked /> 다른 모델 턴에도 다음 패 고민 (Background Pondering)</label>
+          <label><input type="checkbox" id="opt-auto-next" checked /> 판 종료 후 자동으로 다음 판 진행</label>
+          <label class="seed-row">
+            <span>매치 시드 (재현용, 비우면 랜덤):</span>
+            <input type="number" id="opt-seed" class="seed-input" placeholder="예: 20261207" step="1" />
+          </label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-start-match" class="btn primary">매치 시작</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

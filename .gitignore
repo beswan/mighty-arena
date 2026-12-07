@@ -1,0 +1,25 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Caches & packaging
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+*.egg-info/
+.venv/
+venv/
+
+# Match history, benchmarks & archives
+runs/
+benchmarks/
+*.zip
+*.log
+
+# OS & editor files
+.DS_Store
+.idea/
+.vscode/

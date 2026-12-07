@@ -1,0 +1,712 @@
+"""Imperfect-Information Heuristic Bot (strictly public info + own hand) for Mighty Arena."""
+
+from __future__ import annotations
+
+import random
+from typing import Any
+
+from .evaluator import analyze_declarer_contract
+from .table_talk import talk_bid, talk_deal_miss, talk_friend, talk_kitty, talk_play
+from .rules import (
+    BID_SUITS,
+    JOKER,
+    RANKS,
+    RANK_VALUE,
+    SUITS,
+    GameState,
+    TrickPlay,
+    card_rank,
+    card_suit,
+    effective_lead_suit,
+    format_card_symbol,
+    is_joker_call_active,
+    is_point_card,
+    is_valid_bid,
+    is_valid_revision,
+    joker_call_card,
+    legal_plays,
+    mighty_card,
+    min_bid_for_suit,
+    resolve_trick_winner,
+    valid_joker_lead_suits,
+)
+
+
+def choose_kitty_discard(hand13: list[str], cand_suit: str, min_contract: int) -> list[str]:
+    """Select the optimal 3 cards to discard from a 13-card hand for a candidate trump/NT suit."""
+    mighty = mighty_card(cand_suit)
+    jc = joker_call_card(cand_suit)
+    suit_cnt = {s: sum(1 for c in hand13 if card_suit(c) == s and c != mighty) for s in SUITS}
+    has_ace = {s: (f"{s}A" in hand13 and f"{s}A" != mighty) for s in SUITS}
+    keep_jc = (JOKER not in hand13) and (jc in hand13)
+
+    def _discard_key(c: str) -> tuple[int, int, int, int]:
+        if c == mighty or c == JOKER:
+            return (5, 99, 99, 99)
+        s = card_suit(c)
+        r = card_rank(c)
+        if cand_suit in SUITS and s == cand_suit:
+            return (4, 99, 1 if is_point_card(c) else 0, RANK_VALUE.get(r or "2", 2))
+        if r == "A":
+            return (4, 99, 1, 14)
+        if r == "K" and has_ace.get(s or "", False):
+            return (3, 99, 1, 13)
+        if c == jc and keep_jc:
+            return (2, suit_cnt.get(s or "", 9), 0, 15)
+        is_vuln_pt = (
+            cand_suit in SUITS
+            and min_contract <= 16
+            and r in ("10", "J", "Q", "K")
+            and suit_cnt.get(s or "", 9) <= 2
+            and not has_ace.get(s or "", False)
+        )
+        pt_pen = 0 if (not is_point_card(c) or is_vuln_pt) else 2
+        return (pt_pen, suit_cnt.get(s or "", 9), 1 if is_point_card(c) else 0, RANK_VALUE.get(r or "2", 2))
+
+    return sorted(hand13, key=_discard_key)[:3]
+
+
+def _seen_cards(state: GameState, seat: int) -> set[str]:
+    seen = set(state.hands[seat])
+    if seat == state.declarer:
+        seen.update(state.discarded)
+    for t in state.trick_history:
+        for p in t.plays:
+            seen.add(p.card)
+    for p in state.current_trick:
+        seen.add(p.card)
+    return seen
+
+
+def _public_voids(state: GameState) -> dict[int, set[str]]:
+    voids: dict[int, set[str]] = {i: set() for i in range(5)}
+    mighty = mighty_card(state.trump)
+    all_tricks = [(t.lead_suit, t.plays) for t in state.trick_history]
+    if state.current_trick:
+        all_tricks.append((effective_lead_suit(state), state.current_trick))
+    for lead_s, plays in all_tricks:
+        if lead_s not in SUITS:
+            continue
+        for p in plays[1:]:
+            if p.card in (mighty, JOKER):
+                continue
+            if card_suit(p.card) != lead_s:
+                voids[p.seat].add(lead_s)
+    return voids
+
+
+def _known_ruling_seats(state: GameState, seat: int) -> set[int]:
+    ruling = set()
+    if state.declarer is not None:
+        ruling.add(state.declarer)
+    if state.friend_revealed and state.friend_seat is not None:
+        ruling.add(state.friend_seat)
+    spec = state.friend_spec or {}
+    if spec.get("type") == "card" and spec.get("card") in state.hands[seat]:
+        ruling.add(seat)
+    return ruling
+
+
+def _is_known_teammate(state: GameState, seat: int, other: int) -> bool:
+    if seat == other:
+        return True
+    ruling = _known_ruling_seats(state, seat)
+    if seat in ruling:
+        return other in ruling
+    if state.friend_revealed and other not in ruling:
+        return True
+    return False
+
+
+def _card_cost(card: str, trump: str | None, trick_num: int = 2) -> float:
+    if card == mighty_card(trump):
+        return 100.0
+    if card == JOKER:
+        return 0.5 if trick_num >= 9 else 85.0
+    s = card_suit(card)
+    r = card_rank(card)
+    val = float(RANK_VALUE.get(r or "2", 2))
+    if s == trump:
+        val += 20.0
+    if is_point_card(card):
+        val += 3.0
+    return val
+
+
+def _extract_chat_signals(
+    state: GameState, seat: int, chat_log: list[dict[str, Any]] | None
+) -> dict[str, Any]:
+    """Parse current-game table talk for claimed Friend, Joker hints, and suit voids."""
+    joker_suspects: set[int] = set()
+    friend_claimants: set[int] = set()
+    claimed_void_suits: set[str] = set()
+    if not chat_log:
+        return {
+            "joker_suspects": joker_suspects,
+            "friend_claimants": friend_claimants,
+            "claimed_void_suits": claimed_void_suits,
+        }
+    for entry in chat_log:
+        if entry.get("game") != state.game_num:
+            continue
+        s_idx = entry.get("seat")
+        if s_idx == seat:
+            continue
+        msg = entry.get("chat", "")
+        if "조커" in msg and "없" not in msg:
+            joker_suspects.add(s_idx)
+        if any(k in msg for k in ("프렌드", "파트너", "도와")):
+            friend_claimants.add(s_idx)
+        if "없" in msg or "비었" in msg:
+            for suit, sym in (("S", "스페이드"), ("D", "다이아"), ("H", "하트"), ("C", "클로버")):
+                if sym in msg:
+                    claimed_void_suits.add(suit)
+    return {
+        "joker_suspects": joker_suspects,
+        "friend_claimants": friend_claimants,
+        "claimed_void_suits": claimed_void_suits,
+    }
+
+
+def _craft_strategic_chat(
+    state: GameState, seat: int, default_chat: str, default_thought: str
+) -> tuple[str, str]:
+    """Kept only as legacy helper shim; trick banter uses table_talk.talk_play."""
+    del state, seat
+    return default_chat, default_thought
+
+
+class HeuristicBot:
+    """Imperfect-information heuristic bot using only public history + own hand."""
+
+    @staticmethod
+    def choose_deal_miss(state: GameState, seat: int) -> dict[str, Any]:
+        best_ev = max(
+            analyze_declarer_contract(state.hands[seat], s, min_bid_for_suit(s))["best_ev"]
+            for s in BID_SUITS
+        )
+        do_dm = best_ev < 1.5
+        return {
+            "deal_miss": do_dm,
+            "chat": talk_deal_miss(seat, do_dm),
+            "thought": f"휴리스틱 딜미스 판단: best_ev={best_ev:+.1f}",
+        }
+
+    @staticmethod
+    def choose_bid(state: GameState, seat: int) -> dict[str, Any]:
+        hand = state.hands[seat]
+        has_special = ("SA" in hand) or (JOKER in hand)
+        best_suit = None
+        best_contract = 0
+        best_ev = -9999.0
+        best_wp = 0.0
+        min_valid_map: dict[str, tuple[int, float]] = {}
+
+        for suit in BID_SUITS:
+            res = analyze_declarer_contract(hand, suit, min_bid_for_suit(suit))
+            valid_entries = [
+                e for e in res["curve"]
+                if is_valid_bid(suit, e["contract"], state.trump, state.contract)
+            ]
+            if not valid_entries:
+                continue
+            min_e = valid_entries[0]
+            min_valid_map[suit] = (min_e["contract"], min_e["ev"])
+            for e in valid_entries:
+                if e["win_prob"] >= 0.28 and e["ev"] > best_ev:
+                    best_ev = e["ev"]
+                    best_suit = suit
+                    best_contract = e["contract"]
+                    best_wp = e["win_prob"]
+
+        # Competitive bidding with Friend-draft incentive targeting ~40% Nash equilibrium win rate
+        threshold = -3.8 if (has_special and (state.contract is None or state.contract <= 15)) else -2.8
+        if best_suit and best_ev >= threshold:
+            min_c, min_ev = min_valid_map[best_suit]
+            if best_wp < 0.58 or (best_ev - min_ev) < 1.5:
+                best_contract = min_c
+            sym = {"S": "♠", "D": "◆", "H": "♥", "C": "♣", "NT": "NT"}[best_suit]
+            return {
+                "action": "bid",
+                "suit": best_suit,
+                "contract": best_contract,
+                "chat": talk_bid(state, seat, "bid", best_suit, best_contract),
+                "thought": f"공개정보 기반 입찰 {best_contract}{sym} (EV {best_ev:+.1f}, 승률 {best_wp*100:.0f}%)",
+            }
+
+        # Disciplined Preemptive 13 bid: unopened pot, >=3 active bidders, 4+ suit with borderline EV
+        if state.contract is None and state.passed.count(False) >= 3:
+            suit_evals = []
+            for s in SUITS:
+                s_len = sum(1 for c in hand if card_suit(c) == s)
+                if s_len >= 4 and is_valid_bid(s, 13, None, None):
+                    c13_ev = analyze_declarer_contract(hand, s, 13)["curve"][0]["ev"]
+                    suit_evals.append((s_len, c13_ev, s))
+            if suit_evals:
+                _, top_ev, top_s = max(suit_evals)
+                if top_ev >= -3.5:
+                    sym = {"S": "♠", "D": "◆", "H": "♥", "C": "♣"}[top_s]
+                    return {
+                        "action": "bid",
+                        "suit": top_s,
+                        "contract": 13,
+                        "chat": talk_bid(state, seat, "bid", top_s, 13, is_preempt=True),
+                        "thought": f"방해 공약: 13{sym} 선제 입찰 (EV {top_ev:+.1f})",
+                    }
+
+        return {
+            "action": "pass",
+            "chat": talk_bid(state, seat, "pass"),
+            "thought": f"입찰 기준 미달 (최대 EV {best_ev:+.1f})",
+        }
+
+    @staticmethod
+    def choose_kitty(state: GameState, seat: int) -> dict[str, Any]:
+        hand13 = list(state.hands[seat])
+        old_t = state.trump or "S"
+        old_c = state.contract or 13
+        cands = [old_t]
+        if old_t != "NT" and old_c + 1 <= 20:
+            cands.append("NT")
+        for s in SUITS:
+            if s != old_t and old_c + 2 <= 20:
+                cands.append(s)
+
+        best_plan: tuple[list[str], str, int] | None = None
+        best_eff_ev = -9999.0
+        for cs in cands:
+            min_c = old_c if cs == old_t else (old_c + 1 if cs == "NT" else old_c + 2)
+            disc = choose_kitty_discard(hand13, cs, min_c)
+            rem10 = [c for c in hand13 if c not in disc]
+            disc_pts = sum(1 for c in disc if is_point_card(c))
+            res = analyze_declarer_contract(rem10, cs, min_c, discarded_pts=disc_pts, post_kitty=True)
+            for e in res["curve"]:
+                c = e["contract"]
+                if not is_valid_revision(old_t, old_c, cs, c):
+                    continue
+                if c > min_c and e["win_prob"] < 0.62:
+                    continue
+                eff_ev = e["ev"] - (1.5 if cs != old_t else 0.0)
+                if eff_ev > best_eff_ev:
+                    best_eff_ev = eff_ev
+                    best_plan = (disc, cs, c)
+
+        if not best_plan:
+            best_plan = (choose_kitty_discard(hand13, old_t, old_c), old_t, old_c)
+        disc_out, suit_out, cont_out = best_plan
+        return {
+            "discard": disc_out,
+            "new_suit": suit_out,
+            "new_contract": cont_out,
+            "chat": talk_kitty(old_t, old_c, suit_out, cont_out),
+            "thought": f"버린 패: {[format_card_symbol(c) for c in disc_out]} -> {cont_out}{suit_out}",
+        }
+
+    @staticmethod
+    def choose_friend(state: GameState, seat: int) -> dict[str, Any]:
+        hand = state.hands[seat]
+        excluded = set(hand) | set(state.discarded)
+        trump = state.trump
+        mighty = mighty_card(trump)
+
+        if mighty not in excluded:
+            spec = {"type": "card", "card": mighty}
+            return {**spec, "chat": talk_friend(trump, spec), "thought": "마이티 보유자 프렌드 지정"}
+        if JOKER not in excluded:
+            spec = {"type": "card", "card": JOKER}
+            return {**spec, "chat": talk_friend(trump, spec), "thought": "조커 보유자 프렌드 지정"}
+
+        # Check Solo No-Friend when holding both Mighty & Joker
+        disc_pts = sum(1 for c in state.discarded if is_point_card(c))
+        c_val = state.contract or 13
+        nf_res = analyze_declarer_contract(hand, trump or "S", c_val, is_no_friend=True, discarded_pts=disc_pts, post_kitty=True)
+        wf_res = analyze_declarer_contract(hand, trump or "S", c_val, is_no_friend=False, discarded_pts=disc_pts, post_kitty=True)
+        if nf_res["actual_win_prob"] >= 0.82 and nf_res["actual_ev"] > wf_res["actual_ev"] + 4.0:
+            spec = {"type": "none"}
+            return {**spec, "chat": talk_friend(trump, spec), "thought": "마이티·조커 독점 + 압도적 승률로 노프렌드 x2"}
+
+        # Call highest missing Trump/off-suit honor not in hand or discarded kitty
+        candidates: list[str] = []
+        if trump in SUITS:
+            candidates.extend([f"{trump}A", f"{trump}K"])
+        candidates.extend(f"{s}A" for s in SUITS)
+        candidates.extend(f"{s}K" for s in SUITS)
+        for card in candidates:
+            if card != mighty and card not in excluded:
+                spec = {"type": "card", "card": card}
+                return {**spec, "chat": talk_friend(trump, spec), "thought": f"핵심 승수 {format_card_symbol(card)} 보유자 프렌드 지정"}
+        spec = {"type": "first_trick"}
+        return {**spec, "chat": talk_friend(trump, spec), "thought": "초구 승자 프렌드"}
+
+    @staticmethod
+    def choose_play(
+        state: GameState, seat: int, chat_log: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any]:
+        move = HeuristicBot._choose_play_core(state, seat, chat_log)
+        chat, bluff_tag = talk_play(state, seat, move["card"], bool(move.get("joker_call", False)))
+        thought = move["thought"]
+        if bluff_tag:
+            thought = f"{thought} | [{bluff_tag}]"
+        return {**move, "chat": chat, "thought": thought}
+
+    @staticmethod
+    def _choose_play_core(
+        state: GameState, seat: int, chat_log: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any]:
+        legal = legal_plays(state, seat)
+        if len(legal) == 1:
+            js_def = valid_joker_lead_suits(state)[0]
+            return {"card": legal[0], "joker_suit": js_def, "joker_call": False, "chat": "", "thought": "외통 선택"}
+
+        hand = state.hands[seat]
+        seen = _seen_cards(state, seat)
+        voids = _public_voids(state)
+        signals = _extract_chat_signals(state, seat, chat_log)
+        ruling = _known_ruling_seats(state, seat)
+        mighty = mighty_card(state.trump)
+        jc_card = joker_call_card(state.trump)
+        f_spec = state.friend_spec or {}
+        f_card = f_spec.get("card") if f_spec.get("type") == "card" else None
+        is_hidden_friend = (
+            f_card is not None
+            and f_card in hand
+            and not state.friend_revealed
+            and seat != state.declarer
+        )
+        unseen_trumps = (
+            sum(1 for r in RANKS if f"{state.trump}{r}" not in seen and f"{state.trump}{r}" != mighty)
+            if state.trump in SUITS
+            else 0
+        )
+        mighty_safe_for_me = (
+            mighty in seen
+            or mighty in hand
+            or (seat in ruling and f_card == mighty)
+        )
+        allowed_js = valid_joker_lead_suits(state)
+
+        if not state.current_trick:
+            # Trick 9: MUST spend JOKER before Trick 10 powerlessness
+            if state.trick_num == 9 and JOKER in legal:
+                js = state.trump if (seat in ruling and state.trump in allowed_js) else max(
+                    allowed_js, key=lambda s: sum(1 for c in hand if card_suit(c) == s)
+                )
+                return {
+                    "card": JOKER,
+                    "joker_suit": js,
+                    "joker_call": False,
+                    "chat": f"9트릭 조커({js}) 나갑니다.",
+                    "thought": "10트릭 무력화 전 조커 필승 사용",
+                }
+
+            is_ft = f_spec.get("type") == "first_trick"
+            if state.trick_num == 1 and seat == state.declarer:
+                if is_ft:
+                    safe = [c for c in legal if c not in (mighty, JOKER) and card_rank(c) not in ("A", "K")]
+                    pool = [c for c in safe if not is_point_card(c)] or safe or legal
+                    pick = min(pool, key=lambda c: _card_cost(c, state.trump, 1))
+                    return {
+                        "card": pick,
+                        "joker_suit": allowed_js[0],
+                        "joker_call": False,
+                        "chat": f"{format_card_symbol(pick)}로 초구 프렌드 찾습니다.",
+                        "thought": "초구 프렌드: 고패 아끼고 파트너 영입",
+                    }
+                off_aces = [
+                    c for c in legal
+                    if card_rank(c) == "A" and card_suit(c) != state.trump and c != mighty
+                ]
+                if off_aces:
+                    pick = min(off_aces, key=lambda c: sum(1 for x in hand if card_suit(x) == card_suit(c)))
+                    return {
+                        "card": pick,
+                        "joker_suit": allowed_js[0],
+                        "joker_call": False,
+                        "chat": f"{format_card_symbol(pick)}로 초구 선공합니다.",
+                        "thought": "초구 비기루다 A로 선권 유지",
+                    }
+
+            # Tricks 2..7: Ruling party draws enemy trumps
+            if seat in ruling and state.trump in SUITS and 2 <= state.trick_num <= 7 and unseen_trumps > 0:
+                my_trumps = [c for c in legal if card_suit(c) == state.trump and c != mighty]
+                if my_trumps:
+                    if not state.friend_revealed and f_card in (f"{state.trump}A", f"{state.trump}K"):
+                        low_non_pt = [c for c in my_trumps if not is_point_card(c)]
+                        if low_non_pt:
+                            pick = min(low_non_pt, key=lambda c: RANK_VALUE[card_rank(c)])
+                            return {
+                                "card": pick,
+                                "joker_suit": allowed_js[0],
+                                "joker_call": False,
+                                "chat": f"{format_card_symbol(pick)} 기루다 돌립니다.",
+                                "thought": "프렌드 기루다 A/K 합류 유도 리드",
+                            }
+                    top_t = max(my_trumps, key=lambda c: RANK_VALUE[card_rank(c)])
+                    higher_t_unseen = any(
+                        RANK_VALUE[hr] > RANK_VALUE[card_rank(top_t)]
+                        and f"{state.trump}{hr}" not in seen
+                        and f"{state.trump}{hr}" != mighty
+                        for hr in RANKS
+                    )
+                    if not higher_t_unseen or mighty in hand or JOKER in hand or len(my_trumps) >= 3:
+                        pick = top_t if not higher_t_unseen else min(my_trumps, key=lambda c: RANK_VALUE[card_rank(c)])
+                        return {
+                            "card": pick,
+                            "joker_suit": allowed_js[0],
+                            "joker_call": False,
+                            "chat": f"{format_card_symbol(pick)} 기루다 돌립니다.",
+                            "thought": "초중반 기루다 회수 플랜",
+                        }
+
+            # Lead JOKER in tricks 2..9 once Mighty is safe (or trick >= 8)
+            if JOKER in legal and 2 <= state.trick_num <= 9 and (mighty_safe_for_me or state.trick_num >= 8):
+                if seat in ruling and state.trump in allowed_js and unseen_trumps > 0:
+                    js = state.trump
+                else:
+                    non_t = [s for s in allowed_js if s != state.trump] or list(allowed_js)
+                    js = max(non_t, key=lambda s: sum(1 for c in hand if card_suit(c) == s and is_point_card(c)))
+                return {
+                    "card": JOKER,
+                    "joker_suit": js,
+                    "joker_call": False,
+                    "chat": f"조커({js}) 나갑니다.",
+                    "thought": "마이티 안전 확인 후 조커 리드",
+                }
+
+            # Trigger JokerCall if enemy might hold JOKER
+            joker_held_by_ally = seat in ruling and f_card == JOKER
+            if jc_card in legal and state.trick_num >= 2 and JOKER not in seen and not joker_held_by_ally:
+                j_note = "테이블 토크 조커 의심자 견제" if signals["joker_suspects"] else "미출현 조커 견제"
+                return {
+                    "card": jc_card,
+                    "joker_suit": allowed_js[0],
+                    "joker_call": True,
+                    "chat": "조커콜!",
+                    "thought": j_note,
+                }
+
+            # Boss card leads (checking enemy void / ruff risk when enemy trumps remain)
+            if not (state.trick_num == 1 and seat == state.declarer and is_ft):
+                enemies = [i for i in range(5) if not _is_known_teammate(state, seat, i)]
+                for c in sorted(legal, key=lambda x: -_card_cost(x, state.trump, state.trick_num)):
+                    if c == mighty:
+                        if state.trick_num >= 6 or (
+                            seat in ruling and unseen_trumps > 0 and state.trick_num >= 4
+                            and not any(card_suit(x) == state.trump for x in hand)
+                        ):
+                            return {
+                                "card": c,
+                                "joker_suit": allowed_js[0],
+                                "joker_call": False,
+                                "chat": f"{format_card_symbol(c)} 냅니다.",
+                                "thought": "마이티 확정승 리드",
+                            }
+                        continue
+                    if c == JOKER:
+                        continue
+                    s = card_suit(c)
+                    r = card_rank(c)
+                    higher_unseen = any(
+                        RANK_VALUE[hr] > RANK_VALUE[r] and f"{s}{hr}" not in seen and f"{s}{hr}" != mighty
+                        for hr in RANKS
+                    )
+                    if higher_unseen:
+                        continue
+                    if state.trump == "NT" or s == state.trump or unseen_trumps == 0:
+                        if s == state.trump and seat not in ruling:
+                            continue
+                        return {
+                            "card": c,
+                            "joker_suit": allowed_js[0],
+                            "joker_call": False,
+                            "chat": f"{format_card_symbol(c)} 냅니다.",
+                            "thought": "해당 무늬 최고패(보스) 리드",
+                        }
+                    enemy_void = any(s in voids[e] for e in enemies) or (s in signals["claimed_void_suits"])
+                    seen_in_s = sum(1 for hr in RANKS if f"{s}{hr}" in seen)
+                    if not enemy_void and seen_in_s <= 6:
+                        return {
+                            "card": c,
+                            "joker_suit": allowed_js[0],
+                            "joker_call": False,
+                            "chat": f"{format_card_symbol(c)} 냅니다.",
+                            "thought": "보이드 위험 없는 비기루다 보스 리드",
+                        }
+
+            # Safe low non-point lead (Opposition avoids trump; hidden friend protects Friend card)
+            pool = [c for c in legal if not is_point_card(c) and c not in (mighty, JOKER)]
+            if is_hidden_friend and f_card in pool and len(pool) > 1:
+                pool = [c for c in pool if c != f_card]
+            if seat not in ruling and state.trump in SUITS:
+                nt_pool = [c for c in pool if card_suit(c) != state.trump]
+                if nt_pool:
+                    pool = nt_pool
+            pick = min(pool or legal, key=lambda c: _card_cost(c, state.trump, state.trick_num))
+            c_out, t_out = _craft_strategic_chat(
+                state, seat, f"{format_card_symbol(pick)} 냅니다.", "선공 안전 카드 리드"
+            )
+            return {
+                "card": pick,
+                "joker_suit": allowed_js[0],
+                "joker_call": False,
+                "chat": c_out,
+                "thought": t_out,
+            }
+
+        # Following
+        lead_s = effective_lead_suit(state)
+        jc_active = is_joker_call_active(state)
+        cur_win = resolve_trick_winner(state.current_trick, state.trump, state.trick_num, lead_s, jc_active)
+        cur_win_card = next(p.card for p in state.current_trick if p.seat == cur_win)
+        trick_pts = sum(1 for p in state.current_trick if is_point_card(p.card))
+        is_last = len(state.current_trick) == 4
+
+        def _ally_win_is_safe() -> bool:
+            if is_last or cur_win_card == mighty:
+                return True
+            if cur_win_card == JOKER and state.trick_num not in (1, 10) and not jc_active and mighty_safe_for_me:
+                return True
+            cw_s = card_suit(cur_win_card)
+            cw_r = card_rank(cur_win_card)
+            if state.trump in SUITS and cw_s == state.trump:
+                higher_t = any(
+                    RANK_VALUE[hr] > RANK_VALUE[cw_r] and f"{state.trump}{hr}" not in seen and f"{state.trump}{hr}" != mighty
+                    for hr in RANKS
+                )
+                return not higher_t and (mighty_safe_for_me or state.trick_num >= 7)
+            if cw_s == lead_s and cw_r == "A":
+                rem_seats = [(seat + k) % 5 for k in range(1, 5 - len(state.current_trick) + 1)]
+                if state.trump in SUITS and unseen_trumps > 0 and any(lead_s in voids[rs] for rs in rem_seats):
+                    return False
+                seen_in_ls = sum(1 for hr in RANKS if f"{lead_s}{hr}" in seen)
+                return seen_in_ls <= 7
+            return False
+
+        if _is_known_teammate(state, seat, cur_win):
+            if _ally_win_is_safe():
+                feed_pts = [
+                    c for c in legal
+                    if is_point_card(c) and c != mighty
+                    and (card_rank(c) != "A" or state.trick_num >= 8 or card_suit(c) == lead_s)
+                    and not (card_suit(c) == state.trump and card_rank(c) in ("A", "K") and state.trick_num < 8)
+                ]
+                if feed_pts:
+                    pick = f_card if (is_hidden_friend and f_card in feed_pts) else min(
+                        feed_pts, key=lambda c: _card_cost(c, state.trump, state.trick_num)
+                    )
+                    return {
+                        "card": pick,
+                        "joker_suit": allowed_js[0],
+                        "joker_call": False,
+                        "chat": f"{format_card_symbol(pick)} 보탭니다.",
+                        "thought": f"아군 S{cur_win} 확정 우세 — 점수 지원",
+                    }
+            else:
+                if state.trick_num == 9 and JOKER in legal and resolve_trick_winner(
+                    state.current_trick + [TrickPlay(seat=seat, card=JOKER)],
+                    state.trump, state.trick_num, lead_s, jc_active
+                ) == seat:
+                    return {
+                        "card": JOKER,
+                        "joker_suit": allowed_js[0],
+                        "joker_call": False,
+                        "chat": "9트릭 조커로 확실히 잡습니다!",
+                        "thought": "10트릭 무력화 전 조커로 아군 트릭 보호",
+                    }
+                if trick_pts >= 2:
+                    wins = [
+                        c for c in legal
+                        if c not in (mighty, JOKER)
+                        and resolve_trick_winner(
+                            state.current_trick + [TrickPlay(seat=seat, card=c)],
+                            state.trump, state.trick_num, lead_s, jc_active
+                        ) == seat
+                    ]
+                    boss_wins = [c for c in wins if card_rank(c) == "A" or card_suit(c) == state.trump]
+                    if boss_wins:
+                        pick = min(boss_wins, key=lambda c: _card_cost(c, state.trump, state.trick_num))
+                        return {
+                            "card": pick,
+                            "joker_suit": allowed_js[0],
+                            "joker_call": False,
+                            "chat": f"{format_card_symbol(pick)}로 트릭 보호합니다.",
+                            "thought": "고점 트릭 역전 방지용 아군 덮어쓰기",
+                        }
+
+            if state.trick_num >= 9 and JOKER in legal:
+                return {
+                    "card": JOKER,
+                    "joker_suit": allowed_js[0],
+                    "joker_call": False,
+                    "chat": "조커 버립니다.",
+                    "thought": "10트릭 무력화 예정 조커 미리 소진",
+                }
+            non_pts = [c for c in legal if not is_point_card(c) and c not in (mighty, JOKER)]
+            if is_hidden_friend and f_card in non_pts and not _ally_win_is_safe() and len(non_pts) > 1:
+                non_pts = [c for c in non_pts if c != f_card]
+            pick = min(non_pts or legal, key=lambda c: _card_cost(c, state.trump, state.trick_num))
+            return {
+                "card": pick,
+                "joker_suit": allowed_js[0],
+                "joker_call": False,
+                "chat": f"{format_card_symbol(pick)} 보탭니다.",
+                "thought": f"아군 S{cur_win} 우세 — 저패 처리",
+            }
+
+        # Opponent currently winning
+        winning_cards = [
+            c for c in legal
+            if resolve_trick_winner(
+                state.current_trick + [TrickPlay(seat=seat, card=c)],
+                state.trump, state.trick_num, lead_s, jc_active
+            ) == seat
+        ]
+        if state.trick_num == 9 and JOKER in winning_cards:
+            return {
+                "card": JOKER,
+                "joker_suit": allowed_js[0],
+                "joker_call": False,
+                "chat": "9트릭 조커로 회수합니다!",
+                "thought": "10트릭 무력화 전 조커 필승 회수",
+            }
+
+        if winning_cards:
+            filtered = list(winning_cards)
+            if JOKER in filtered and not mighty_safe_for_me and not is_last and trick_pts <= 1 and state.trick_num < 8:
+                filtered = [c for c in filtered if c != JOKER]
+            if mighty in filtered and trick_pts <= 1 and state.trick_num < 6 and not (is_last and trick_pts >= 1):
+                filtered = [c for c in filtered if c != mighty]
+            if filtered:
+                cheapest = min(filtered, key=lambda c: _card_cost(c, state.trump, state.trick_num))
+                if not (cheapest in (mighty, JOKER) and trick_pts == 0 and state.trick_num < 8):
+                    return {
+                        "card": cheapest,
+                        "joker_suit": allowed_js[0],
+                        "joker_call": False,
+                        "chat": f"{format_card_symbol(cheapest)}로 잡습니다.",
+                        "thought": f"최소 비용 승리 카드 {format_card_symbol(cheapest)} 선택",
+                    }
+
+        # Cannot or choose not to win
+        if state.trick_num >= 9 and JOKER in legal:
+            return {
+                "card": JOKER,
+                "joker_suit": allowed_js[0],
+                "joker_call": False,
+                "chat": "조커 버립니다.",
+                "thought": "무력화 예정 조커 처리",
+            }
+        non_pts = [c for c in legal if not is_point_card(c) and c not in (mighty, JOKER)]
+        if is_hidden_friend and f_card in non_pts and len(non_pts) > 1:
+            non_pts = [c for c in non_pts if c != f_card]
+        pick = min(non_pts or legal, key=lambda c: _card_cost(c, state.trump, state.trick_num))
+        c_out, t_out = _craft_strategic_chat(
+            state, seat, f"{format_card_symbol(pick)} 버립니다.", "승리 불가 — 최소 패 버림"
+        )
+        return {
+            "card": pick,
+            "joker_suit": allowed_js[0],
+            "joker_call": False,
+            "chat": c_out,
+            "thought": t_out,
+        }
