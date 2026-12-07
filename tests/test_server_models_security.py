@@ -9,9 +9,11 @@ import unittest
 from unittest import mock
 
 from mighty_arena import __version__
-from mighty_arena.evaluator import build_prior_games_briefing
+from mighty_arena.evaluator import analyze_declarer_contract, build_prior_games_briefing
+from mighty_arena.heuristic_bot import HeuristicBot
 from mighty_arena.models import ModelInfo, ModelRunner, _resolve_binary, _run_cmd
 from mighty_arena.orchestrator import MatchOrchestrator
+from mighty_arena.rules import TrickPlay, deal_game
 from mighty_arena.server import ArenaServer
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -289,6 +291,64 @@ class TestBriefingAndFrontendXSS(unittest.TestCase):
             "${sf.summary}",
         ):
             self.assertNotIn(unsafe_expr, js, f"Unescaped interpolation remaining: {unsafe_expr}")
+
+    def test_center_scoreboard_shows_trick_counter(self):
+        with open(os.path.join(PROJECT_ROOT, "static", "index.html"), "r", encoding="utf-8") as f:
+            html = f.read()
+        with open(os.path.join(PROJECT_ROOT, "static", "app.js"), "r", encoding="utf-8") as f:
+            js = f.read()
+        self.assertIn("트릭:", html)
+        self.assertIn("트릭:", js)
+        self.assertIn("/ 10 트릭", js)
+
+
+class TestBayesNashBiddingAndDefense(unittest.TestCase):
+    def test_winners_curse_and_no_reckless_16s_overbid(self):
+        st = deal_game(1, 0, seed=709758988)
+        hand_s3 = list(st.hands[3])
+        base_res = analyze_declarer_contract(hand_s3, "S", 16)
+        wc_res = analyze_declarer_contract(
+            hand_s3, "S", 16, rival_bidders=2, rival_max_contract=15
+        )
+        self.assertLess(wc_res["actual_ev"], base_res["actual_ev"])
+
+        st.phase = "bidding"
+        st.trump = "C"
+        st.contract = 15
+        st.highest_bidder = 4
+        st.bid_history = [
+            {"seat": 1, "action": "bid", "suit": "C", "contract": 13},
+            {"seat": 2, "action": "pass"},
+            {"seat": 3, "action": "bid", "suit": "S", "contract": 14},
+            {"seat": 4, "action": "bid", "suit": "C", "contract": 15},
+            {"seat": 0, "action": "pass"},
+            {"seat": 1, "action": "pass"},
+        ]
+        bid = HeuristicBot.choose_bid(st, 3)
+        self.assertEqual(bid["action"], "pass")
+
+    def test_opposition_avoids_friendly_fire_trump_ruff(self):
+        st = deal_game(1, 0, seed=11)
+        st.phase = "trick_play"
+        st.declarer = 0
+        st.trump = "S"
+        st.contract = 14
+        st.friend_spec = {"type": "card", "card": "DA"}
+        st.friend_revealed = False
+        st.trick_num = 3
+        st.lead_seat = 0
+        st.current_turn = 2
+        # Declarer S0 led H5, S1 played H2, S4 played HA (non-declarer beats Declarer), S0 already played
+        st.current_trick = [
+            TrickPlay(seat=0, card="H5"),
+            TrickPlay(seat=1, card="H2"),
+            TrickPlay(seat=4, card="HA"),
+        ]
+        # Seat 2 is void in H, holds Trump S4 and low non-point cards (D3 lowest), and does NOT hold DA
+        st.hands[2] = ["S4", "C5", "C4", "D6", "D3", "C7", "C8", "C9"]
+        play = HeuristicBot.choose_play(st, 2)
+        self.assertNotEqual(play["card"], "S4")
+        self.assertEqual(play["card"], "D3")
 
 
 class TestArenaServerHTTPAndSSE(unittest.TestCase):

@@ -43,7 +43,7 @@ BIDDING_PAYOUT_RULE = (
     "- Bidding Tactics:\n"
     "  * BID INFERENCE: Infer hand strength & suit length from bids (Trump bid = long Trump + honors/Mighty/Joker; NT = balanced Aces/Kings; early pass = weak).\n"
     "  * KITTY COMPRESSION: Discarding 3 weak/vulnerable cards creates voids for trump cuts—bid competitively rather than letting 13-14 pass uncontested.\n"
-    "  * ASYMMETRIC HIGH-BID EV: At 15-16 contracts, winning pays Declarer +10..+14 while missing by 1-2 pts (no Back-Run) loses only -2..-4 (~35-40% win rate breaks even)—contest 13-14 bids aggressively up to 15-16 when holding a solid trump suit + key honors.\n"
+    "  * BAYES-NASH & WINNER'S CURSE EV: Bid step-by-step (min valid contract) when EV(Bid) > EV(Pass), saving higher raises until AFTER seeing the 3 kitty cards. When multiple rivals bid 15+, remaining honors are concentrated against you (Winner's Curse)—if you hold defensive stoppers (Mighty, Joker, side Aces) rather than a dominant suit, PASS and profit on Opposition defense.\n"
     "  * PREEMPTIVE 13 BID: If no one has bid yet, opening 13 in a playable 4+ card suit with at least an honor/Ace forces stronger players behind you to bid 14+ or 13 NT (avoid 0-honor trash that risks Back-Run).\n"
     "  * FRIEND-DRAFT INCENTIVE: Passing with Mighty/Joker often gets you drafted as Friend (±S with no trump/kitty control); if you also have a playable suit, prefer bidding to seize kitty, trump choice, and +2S upside."
 )
@@ -179,7 +179,9 @@ def _tactical_hint(state: GameState, seat: int) -> str:
     if is_decl and state.trump in SUITS and 2 <= state.trick_num <= 6 and not state.current_trick:
         return "TACTIC: Draw enemy Trumps early if opponents still hold Trumps."
     if not is_decl and not state.current_trick and state.trump in SUITS:
-        return "TACTIC: As Opposition, avoid leading Trump; lead JokerCall if JOKER is unseen."
+        return "TACTIC: As Opposition, avoid leading Trump or Declarer's known voids; lead JokerCall if JOKER is unseen, or attack suits where another defender may be void."
+    if not is_decl and state.current_trick and not state.friend_revealed:
+        return "TACTIC: Following as unrevealed Opposition—avoid burning trumps/honors overtaking a non-Declarer when Declarer already played and is losing."
     return ""
 
 

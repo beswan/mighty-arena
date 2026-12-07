@@ -165,20 +165,33 @@ class OmniscientBot:
     @staticmethod
     def choose_bid(state: GameState, seat: int) -> dict[str, Any]:
         hand13 = state.hands[seat] + state.kitty
+        rivals = len(
+            {b.get("seat") for b in state.bid_history if b.get("action") == "bid" and b.get("seat") != seat}
+        )
+        rmax = max(
+            (int(b.get("contract") or 0) for b in state.bid_history if b.get("action") == "bid" and b.get("seat") != seat),
+            default=0,
+        )
         best_suit = None
         best_contract = 0
-        best_ev = -1.0
+        best_ev = 0.0
 
         for suit in BID_SUITS:
             mc = min_bid_for_suit(suit)
             disc = choose_kitty_discard(hand13, suit, mc)
             rem = [c for c in hand13 if c not in disc]
             res = analyze_declarer_contract(
-                rem, suit, mc, discarded_pts=sum(1 for c in disc if is_point_card(c)), post_kitty=True
+                rem,
+                suit,
+                mc,
+                discarded_pts=sum(1 for c in disc if is_point_card(c)),
+                post_kitty=True,
+                rival_bidders=rivals,
+                rival_max_contract=rmax,
             )
             valid_entries = [
                 e for e in res["curve"]
-                if is_valid_bid(suit, e["contract"], state.trump, state.contract) and e["win_prob"] >= 0.36
+                if is_valid_bid(suit, e["contract"], state.trump, state.contract) and e["win_prob"] >= 0.42
             ]
             if not valid_entries:
                 continue

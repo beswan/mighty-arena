@@ -3,6 +3,7 @@ let currentState = null;
 let revealHands = true;
 let holdTrickPlays = null;
 let holdTrickWinner = null;
+let holdTrickNum = null;
 let holdTrickTimer = null;
 let lastTrickHistoryLen = 0;
 
@@ -77,21 +78,25 @@ function parseModelMeta(modelId, label) {
   return { developer: inferDeveloper(label || mid), modelName: label || mid, plan: "" };
 }
 
-function renderSuitOrder(st) {
+function renderSuitOrder(st, displayTrick = 0) {
   const el = document.getElementById("suit-order");
   if (!el) return;
-  if (!st || !st.trump) {
-    el.textContent = "기루다: -  |  선공: -";
+  if (!st || (!st.trump && displayTrick <= 0)) {
+    el.textContent = "트릭: -  |  기루다: -  |  선공: -";
     return;
   }
-  const trumpStr = POINT_SYM[st.trump] || st.trump;
-  const firstPlay = (st.current_trick && st.current_trick[0]) || null;
+  const trickStr = displayTrick > 0 ? `${displayTrick}/10` : "-";
+  const trumpStr = st && st.trump ? (POINT_SYM[st.trump] || st.trump) : "-";
+  const firstPlay =
+    (st.current_trick && st.current_trick[0]) ||
+    (holdTrickPlays && holdTrickPlays[0]) ||
+    null;
   let leadStr = "-";
   if (firstPlay) {
     const leadSuit = firstPlay.card === "JOKER" ? firstPlay.joker_suit : firstPlay.card[0];
     leadStr = POINT_SYM[leadSuit] || leadSuit || "-";
   }
-  el.textContent = `기루다: ${trumpStr}  |  선공: ${leadStr}`;
+  el.textContent = `트릭: ${trickStr}  |  기루다: ${trumpStr}  |  선공: ${leadStr}`;
 }
 
 function renderUnplayedCards(st) {
@@ -224,9 +229,45 @@ function renderState(st) {
     st.match_seed !== null && st.match_seed !== undefined
       ? `매치 시드: ${st.match_seed}${st.deal_seed != null ? ` / 현재 딜 시드: ${st.deal_seed}` : ""}`
       : "";
-  document.getElementById("meta-phase").textContent = isClaimed
-    ? `CLAIM 대기 (T${st.trick_num})`
-    : (st.phase || "idle").toUpperCase();
+  // Current trick in 5-seat geometry (hold completed trick for 3s unless next lead plays)
+  const hist = st.trick_history || [];
+  const cur = st.current_trick || [];
+  if (cur.length > 0 || hist.length < lastTrickHistoryLen) {
+    holdTrickPlays = null;
+    holdTrickWinner = null;
+    holdTrickNum = null;
+    if (holdTrickTimer) {
+      clearTimeout(holdTrickTimer);
+      holdTrickTimer = null;
+    }
+  } else if (hist.length > lastTrickHistoryLen && cur.length === 0) {
+    const lastT = hist[hist.length - 1];
+    holdTrickPlays = lastT ? lastT.plays : null;
+    holdTrickWinner = lastT ? lastT.winner : null;
+    holdTrickNum = lastT ? lastT.trick_num : null;
+    if (holdTrickTimer) clearTimeout(holdTrickTimer);
+    holdTrickTimer = setTimeout(() => {
+      holdTrickPlays = null;
+      holdTrickWinner = null;
+      holdTrickNum = null;
+      holdTrickTimer = null;
+      if (currentState) renderState(currentState);
+    }, 3000);
+  }
+  lastTrickHistoryLen = hist.length;
+
+  const displayTrick =
+    cur.length === 0 && holdTrickNum !== null ? holdTrickNum : (st.trick_num || 0);
+  const phaseUpper = (st.phase || "idle").toUpperCase();
+  let phaseLabel = phaseUpper;
+  if (isClaimed) {
+    phaseLabel = `CLAIM 대기 (${st.trick_num}/10 트릭)`;
+  } else if (st.phase === "trick_play" || (cur.length === 0 && holdTrickNum !== null)) {
+    phaseLabel = `${displayTrick} / 10 트릭`;
+  } else if (st.phase === "finished" && displayTrick > 0) {
+    phaseLabel = "종료 (10/10 트릭)";
+  }
+  document.getElementById("meta-phase").textContent = phaseLabel;
 
   const declSeat = st.declarer ?? st.highest_bidder;
   const contractText = st.contract
@@ -287,32 +328,8 @@ function renderState(st) {
       discListEl.innerHTML = revealHands ? dCards.map(formatCard).join("") : `<span class="muted">비공개 3장</span>`;
     }
   }
-  renderSuitOrder(st);
+  renderSuitOrder(st, displayTrick);
   renderUnplayedCards(st);
-
-  // Current trick in 5-seat geometry (hold completed trick for 3s unless next lead plays)
-  const hist = st.trick_history || [];
-  const cur = st.current_trick || [];
-  if (cur.length > 0 || hist.length < lastTrickHistoryLen) {
-    holdTrickPlays = null;
-    holdTrickWinner = null;
-    if (holdTrickTimer) {
-      clearTimeout(holdTrickTimer);
-      holdTrickTimer = null;
-    }
-  } else if (hist.length > lastTrickHistoryLen && cur.length === 0) {
-    const lastT = hist[hist.length - 1];
-    holdTrickPlays = lastT ? lastT.plays : null;
-    holdTrickWinner = lastT ? lastT.winner : null;
-    if (holdTrickTimer) clearTimeout(holdTrickTimer);
-    holdTrickTimer = setTimeout(() => {
-      holdTrickPlays = null;
-      holdTrickWinner = null;
-      holdTrickTimer = null;
-      if (currentState) renderState(currentState);
-    }, 3000);
-  }
-  lastTrickHistoryLen = hist.length;
 
   const trickEl = document.getElementById("current-trick");
   const playBySeat = {};

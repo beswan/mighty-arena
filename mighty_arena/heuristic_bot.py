@@ -176,6 +176,51 @@ def _craft_strategic_chat(
     return default_chat, default_thought
 
 
+def _auction_rivals(state: GameState, seat: int) -> tuple[int, int]:
+    """Return (distinct rival bidder count, highest rival bid contract) from auction history."""
+    rival_seats = {
+        b.get("seat")
+        for b in state.bid_history
+        if b.get("action") == "bid" and b.get("seat") != seat
+    }
+    rival_max = max(
+        (
+            int(b.get("contract") or 0)
+            for b in state.bid_history
+            if b.get("action") == "bid" and b.get("seat") != seat
+        ),
+        default=0,
+    )
+    return len(rival_seats), rival_max
+
+
+def _estimate_pass_ev(hand: list[str], state: GameState, seat: int) -> float:
+    """Estimate expected score delta of passing given Friend-draft probability and defensive stoppers."""
+    if state.contract is None:
+        rem_after = sum(1 for i in range(5) if i != seat and not state.passed[i])
+        has_special = ("SA" in hand) or (JOKER in hand)
+        return (-0.55 if has_special else -0.40) * rem_after
+
+    opp_s = state.trump or "S"
+    opp_c = state.contract
+    opp_m = mighty_card(opp_s)
+    eff_c = opp_c + (1 if opp_s == "NT" else 0)
+    nt_m = 2 if opp_s == "NT" else 1
+    off_aces = sum(1 for s in SUITS if s != opp_s and f"{s}A" in hand and f"{s}A" != opp_m)
+    p_friend = 0.88 if opp_m in hand else (0.50 if JOKER in hand else min(0.35, 0.08 + 0.10 * off_aces))
+    opp_t_len = sum(1 for c in hand if card_suit(c) == opp_s) if opp_s in SUITS else 0
+    stoppers = (
+        (1.25 if opp_m in hand else 0.0)
+        + (1.05 if JOKER in hand else 0.0)
+        + 0.55 * off_aces
+        + (0.45 if opp_t_len >= 4 else 0.0)
+    )
+    base_u = 2.0 - 0.85 * (eff_c - 13)
+    u_if_friend = base_u + 0.30
+    u_if_opp = base_u - 0.75 * (stoppers - 0.70)
+    return p_friend * (nt_m * u_if_friend) + (1.0 - p_friend) * (-nt_m * u_if_opp)
+
+
 class HeuristicBot:
     """Imperfect-information heuristic bot using only public history + own hand."""
 
@@ -185,7 +230,7 @@ class HeuristicBot:
             analyze_declarer_contract(state.hands[seat], s, min_bid_for_suit(s))["best_ev"]
             for s in BID_SUITS
         )
-        do_dm = best_ev < 1.5
+        do_dm = best_ev < 1.0
         return {
             "deal_miss": do_dm,
             "chat": talk_deal_miss(seat, do_dm),
@@ -195,15 +240,22 @@ class HeuristicBot:
     @staticmethod
     def choose_bid(state: GameState, seat: int) -> dict[str, Any]:
         hand = state.hands[seat]
-        has_special = ("SA" in hand) or (JOKER in hand)
-        best_suit = None
+        rivals, rmax = _auction_rivals(state, seat)
+        pass_ev = _estimate_pass_ev(hand, state, seat)
+
+        best_suit: str | None = None
         best_contract = 0
-        best_ev = -9999.0
+        best_option_ev = -9999.0
         best_wp = 0.0
-        min_valid_map: dict[str, tuple[int, float]] = {}
 
         for suit in BID_SUITS:
-            res = analyze_declarer_contract(hand, suit, min_bid_for_suit(suit))
+            res = analyze_declarer_contract(
+                hand,
+                suit,
+                min_bid_for_suit(suit),
+                rival_bidders=rivals,
+                rival_max_contract=rmax,
+            )
             valid_entries = [
                 e for e in res["curve"]
                 if is_valid_bid(suit, e["contract"], state.trump, state.contract)
@@ -211,53 +263,33 @@ class HeuristicBot:
             if not valid_entries:
                 continue
             min_e = valid_entries[0]
-            min_valid_map[suit] = (min_e["contract"], min_e["ev"])
-            for e in valid_entries:
-                if e["win_prob"] >= 0.28 and e["ev"] > best_ev:
-                    best_ev = e["ev"]
-                    best_suit = suit
-                    best_contract = e["contract"]
-                    best_wp = e["win_prob"]
+            peak_e = max(valid_entries, key=lambda e: e["ev"])
+            # Step-bid minimum legal increment, valuing post-kitty upgrade optionality
+            option_ev = 0.65 * min_e["ev"] + 0.35 * peak_e["ev"]
+            if min_e["win_prob"] >= 0.35 and option_ev > best_option_ev:
+                best_option_ev = option_ev
+                best_suit = suit
+                best_contract = min_e["contract"]
+                best_wp = min_e["win_prob"]
 
-        # Competitive bidding with Friend-draft incentive targeting ~40% Nash equilibrium win rate
-        threshold = -3.8 if (has_special and (state.contract is None or state.contract <= 15)) else -2.8
-        if best_suit and best_ev >= threshold:
-            min_c, min_ev = min_valid_map[best_suit]
-            if best_wp < 0.58 or (best_ev - min_ev) < 1.5:
-                best_contract = min_c
+        min_floor = -0.8 if state.contract is not None else -99.0
+        if best_suit and best_option_ev > max(pass_ev, min_floor):
             sym = {"S": "♠", "D": "◆", "H": "♥", "C": "♣", "NT": "NT"}[best_suit]
             return {
                 "action": "bid",
                 "suit": best_suit,
                 "contract": best_contract,
                 "chat": talk_bid(state, seat, "bid", best_suit, best_contract),
-                "thought": f"공개정보 기반 입찰 {best_contract}{sym} (EV {best_ev:+.1f}, 승률 {best_wp*100:.0f}%)",
+                "thought": (
+                    f"베이지안 내시 입찰 {best_contract}{sym} "
+                    f"(EV {best_option_ev:+.1f} > 패스 {pass_ev:+.1f}, 승률 {best_wp*100:.0f}%)"
+                ),
             }
-
-        # Disciplined Preemptive 13 bid: unopened pot, >=3 active bidders, 4+ suit with borderline EV
-        if state.contract is None and state.passed.count(False) >= 3:
-            suit_evals = []
-            for s in SUITS:
-                s_len = sum(1 for c in hand if card_suit(c) == s)
-                if s_len >= 4 and is_valid_bid(s, 13, None, None):
-                    c13_ev = analyze_declarer_contract(hand, s, 13)["curve"][0]["ev"]
-                    suit_evals.append((s_len, c13_ev, s))
-            if suit_evals:
-                _, top_ev, top_s = max(suit_evals)
-                if top_ev >= -3.5:
-                    sym = {"S": "♠", "D": "◆", "H": "♥", "C": "♣"}[top_s]
-                    return {
-                        "action": "bid",
-                        "suit": top_s,
-                        "contract": 13,
-                        "chat": talk_bid(state, seat, "bid", top_s, 13, is_preempt=True),
-                        "thought": f"방해 공약: 13{sym} 선제 입찰 (EV {top_ev:+.1f})",
-                    }
 
         return {
             "action": "pass",
             "chat": talk_bid(state, seat, "pass"),
-            "thought": f"입찰 기준 미달 (최대 EV {best_ev:+.1f})",
+            "thought": f"입찰 기대값 부족 (최대 EV {best_option_ev:+.1f} <= 패스 {pass_ev:+.1f})",
         }
 
     @staticmethod
@@ -265,6 +297,7 @@ class HeuristicBot:
         hand13 = list(state.hands[seat])
         old_t = state.trump or "S"
         old_c = state.contract or 13
+        rivals, rmax = _auction_rivals(state, seat)
         cands = [old_t]
         if old_t != "NT" and old_c + 1 <= 20:
             cands.append("NT")
@@ -279,14 +312,22 @@ class HeuristicBot:
             disc = choose_kitty_discard(hand13, cs, min_c)
             rem10 = [c for c in hand13 if c not in disc]
             disc_pts = sum(1 for c in disc if is_point_card(c))
-            res = analyze_declarer_contract(rem10, cs, min_c, discarded_pts=disc_pts, post_kitty=True)
+            res = analyze_declarer_contract(
+                rem10,
+                cs,
+                min_c,
+                discarded_pts=disc_pts,
+                post_kitty=True,
+                rival_bidders=rivals,
+                rival_max_contract=rmax,
+            )
             for e in res["curve"]:
                 c = e["contract"]
                 if not is_valid_revision(old_t, old_c, cs, c):
                     continue
-                if c > min_c and e["win_prob"] < 0.62:
+                if c > min_c and e["win_prob"] < 0.48:
                     continue
-                eff_ev = e["ev"] - (1.5 if cs != old_t else 0.0)
+                eff_ev = e["ev"] - (1.0 if cs != old_t else 0.0)
                 if eff_ev > best_eff_ev:
                     best_eff_ev = eff_ev
                     best_plan = (disc, cs, c)
@@ -373,6 +414,7 @@ class HeuristicBot:
             and not state.friend_revealed
             and seat != state.declarer
         )
+        is_confirmed_opp = (seat not in ruling) and (not is_hidden_friend)
         unseen_trumps = (
             sum(1 for r in RANKS if f"{state.trump}{r}" not in seen and f"{state.trump}{r}" != mighty)
             if state.trump in SUITS
@@ -533,7 +575,7 @@ class HeuristicBot:
                             "thought": "보이드 위험 없는 비기루다 보스 리드",
                         }
 
-            # Safe low non-point lead (Opposition avoids trump; hidden friend protects Friend card)
+            # Safe low non-point lead (Opposition avoids trump & declarer voids; hidden friend protects Friend card)
             pool = [c for c in legal if not is_point_card(c) and c not in (mighty, JOKER)]
             if is_hidden_friend and f_card in pool and len(pool) > 1:
                 pool = [c for c in pool if c != f_card]
@@ -541,6 +583,19 @@ class HeuristicBot:
                 nt_pool = [c for c in pool if card_suit(c) != state.trump]
                 if nt_pool:
                     pool = nt_pool
+            if is_confirmed_opp and state.declarer is not None and unseen_trumps > 0 and pool:
+                no_decl_void = [c for c in pool if card_suit(c) not in voids[state.declarer]]
+                if no_decl_void:
+                    pool = no_decl_void
+                other_defs = [
+                    i
+                    for i in range(5)
+                    if i not in (seat, state.declarer)
+                    and (not state.friend_revealed or i != state.friend_seat)
+                ]
+                ally_void = [c for c in pool if any(card_suit(c) in voids[od] for od in other_defs)]
+                if ally_void:
+                    pool = ally_void
             pick = min(pool or legal, key=lambda c: _card_cost(c, state.trump, state.trick_num))
             c_out, t_out = _craft_strategic_chat(
                 state, seat, f"{format_card_symbol(pick)} 냅니다.", "선공 안전 카드 리드"
@@ -670,7 +725,46 @@ class HeuristicBot:
                 "thought": "10트릭 무력화 전 조커 필승 회수",
             }
 
-        if winning_cards:
+        skip_overtake = False
+        if (
+            is_confirmed_opp
+            and not state.friend_revealed
+            and cur_win != state.declarer
+            and winning_cards
+        ):
+            rem_seats = [(seat + k) % 5 for k in range(1, 5 - len(state.current_trick) + 1)]
+            decl_behind = state.declarer in rem_seats
+            if not decl_behind:
+                lead_ace = f"{lead_s}A" if lead_s in SUITS else None
+                if trick_pts >= 2 and lead_ace and lead_ace in winning_cards and lead_ace != mighty:
+                    return {
+                        "card": lead_ace,
+                        "joker_suit": allowed_js[0],
+                        "joker_call": False,
+                        "chat": f"{format_card_symbol(lead_ace)}로 점수 회수합니다.",
+                        "thought": "주공 후순위 아님 — 고점 트릭 A 회수",
+                    }
+                skip_overtake = True
+            elif (
+                cur_win_card in (mighty, JOKER)
+                or card_rank(cur_win_card) == "A"
+                or (state.trump in SUITS and card_suit(cur_win_card) == state.trump)
+            ):
+                skip_overtake = True
+
+        if winning_cards and not skip_overtake:
+            cw_known_ruling = (cur_win == state.declarer) or (
+                state.friend_revealed and cur_win == state.friend_seat
+            )
+            if cw_known_ruling and trick_pts >= 3:
+                pick = min(winning_cards, key=lambda c: _card_cost(c, state.trump, state.trick_num))
+                return {
+                    "card": pick,
+                    "joker_suit": allowed_js[0],
+                    "joker_call": False,
+                    "chat": f"{format_card_symbol(pick)}로 막습니다!",
+                    "thought": f"여당 3+점 수비 차단 {format_card_symbol(pick)}",
+                }
             filtered = list(winning_cards)
             if JOKER in filtered and not mighty_safe_for_me and not is_last and trick_pts <= 1 and state.trick_num < 8:
                 filtered = [c for c in filtered if c != JOKER]

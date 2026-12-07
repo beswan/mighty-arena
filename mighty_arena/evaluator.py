@@ -32,6 +32,8 @@ def _hand_expected_mean_and_std(
     trump: str,
     is_no_friend: bool,
     post_kitty: bool = False,
+    rival_bidders: int = 0,
+    rival_max_contract: int = 0,
 ) -> tuple[float, float]:
     """Estimate mean and std of Ruling Party trick points for a declarer hand."""
     mighty = mighty_card(trump)
@@ -54,21 +56,21 @@ def _hand_expected_mean_and_std(
                 if "K" in ranks:
                     off_protected_kings += 1.0
                     if "Q" in ranks:
-                        nt_run_bonus += 0.7 + max(0, len(sc) - 3) * 0.45
+                        nt_run_bonus += 0.70 + max(0, len(sc) - 3) * 0.45
                 elif len(sc) >= 4:
                     nt_run_bonus += 0.35
             elif "K" in ranks and len(sc) >= 3:
-                nt_run_bonus += 0.3
+                nt_run_bonus += 0.30
         else:
             if s == trump:
                 if "A" in ranks:
-                    trump_honors += 2.0
+                    trump_honors += 1.9
                 if "K" in ranks:
-                    trump_honors += 1.4
+                    trump_honors += 1.35
                 if "Q" in ranks:
-                    trump_honors += 0.9
+                    trump_honors += 0.85
                 if "J" in ranks:
-                    trump_honors += 0.4
+                    trump_honors += 0.35
             else:
                 if "A" in ranks:
                     off_aces += 1
@@ -77,39 +79,45 @@ def _hand_expected_mean_and_std(
                 elif "K" in ranks and len(sc) >= 3:
                     off_protected_kings += 0.35
 
-    mean = 5.4
-    if has_mighty:
-        mean += 2.1
-    if has_joker:
-        mean += 1.85
+    mean = 5.20 if post_kitty else 5.65
+    if has_mighty and has_joker:
+        mean += 3.55
+    elif has_mighty:
+        mean += 2.05
+    elif has_joker:
+        mean += 1.75
 
     if trump == "NT":
-        mean += off_aces * 1.15 + off_protected_kings * 0.75 + nt_run_bonus
+        mean += off_aces * 1.18 + off_protected_kings * 0.75 + nt_run_bonus
         voids = sum(1 for s in SUITS if suit_counts[s] == 0)
         mean -= voids * 0.35
     else:
         t_len = suit_counts.get(trump, 0)
-        mean += max(0, t_len - 2) * 0.95 + trump_honors * 0.55
-        mean += off_aces * 0.90 + off_protected_kings * 0.45
+        mean += max(0, t_len - 2) * 0.88 + trump_honors * 0.55
+        mean += off_aces * 1.00 + off_protected_kings * 0.45
         voids = sum(1 for s in SUITS if s != trump and suit_counts[s] == 0)
         short_weak = sum(1 for s in SUITS if s != trump and 1 <= suit_counts[s] <= 2)
         if post_kitty:
             mean += voids * 0.65
         else:
-            mean += voids * 0.50 + min(2, short_weak) * 0.45
+            mean += voids * 0.45 + min(2, short_weak) * 0.25
 
     if not is_no_friend:
         if not has_mighty:
-            mean += 2.7
+            mean += 2.55
         elif not has_joker:
-            mean += 2.3
+            mean += 2.15
         else:
-            mean += 1.8
+            mean += 1.50
     else:
         mean -= 1.0
 
+    # Bayesian Auction Winner's Curse: rival bidders imply concentrated honors on Opposition
+    if rival_bidders > 0:
+        mean -= 0.38 * rival_bidders + 0.15 * max(0, rival_max_contract - 13)
+
     mean = max(5.0, min(19.2, mean))
-    std = 2.85 if trump == "NT" else (2.75 if post_kitty else 3.10)
+    std = 2.80 if trump == "NT" else (2.65 if post_kitty else 2.95)
     return mean, std
 
 
@@ -122,10 +130,19 @@ def analyze_declarer_contract(
     seed: int = 42,
     discarded_pts: int = 0,
     post_kitty: bool = False,
+    rival_bidders: int = 0,
+    rival_max_contract: int = 0,
 ) -> dict[str, Any]:
     """Deterministic Gaussian CDF risk-return EV analysis for declarer's contract."""
     del trials, seed  # kept for backward call compatibility
-    mean, std = _hand_expected_mean_and_std(hand_10, actual_trump, is_no_friend, post_kitty=post_kitty)
+    mean, std = _hand_expected_mean_and_std(
+        hand_10,
+        actual_trump,
+        is_no_friend,
+        post_kitty=post_kitty,
+        rival_bidders=rival_bidders,
+        rival_max_contract=rival_max_contract,
+    )
     max_pts = max(0, 20 - discarded_pts)
     if post_kitty and discarded_pts > 0:
         mean = min(mean, max_pts - 0.3)
@@ -205,8 +222,26 @@ def evaluate_game(
 
     contract_analysis = None
     if declarer is not None and state.trump and state.contract:
+        rival_bids = [
+            int(b.get("contract") or 0)
+            for b in state.bid_history
+            if b.get("action") == "bid" and b.get("seat") != declarer
+        ]
+        rival_bidders = len(
+            {
+                b.get("seat")
+                for b in state.bid_history
+                if b.get("action") == "bid" and b.get("seat") != declarer
+            }
+        )
+        rival_max_c = max(rival_bids, default=0)
         contract_analysis = analyze_declarer_contract(
-            initial_hands[declarer], state.trump, state.contract, is_no_friend=is_no_friend
+            initial_hands[declarer],
+            state.trump,
+            state.contract,
+            is_no_friend=is_no_friend,
+            rival_bidders=rival_bidders,
+            rival_max_contract=rival_max_c,
         )
 
     # Analyze per-seat trick play quality
