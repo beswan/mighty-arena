@@ -1,4 +1,4 @@
-# Mighty Arena (`v1.1.1`)
+# Mighty Arena (`v1.1.2`)
 
 **5인 AI 실시간 한국형 마이티(Mighty) 관전 서버 & 평가 아레나**
 

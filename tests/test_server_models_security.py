@@ -13,6 +13,7 @@ from mighty_arena.evaluator import analyze_declarer_contract, build_prior_games_
 from mighty_arena.heuristic_bot import HeuristicBot
 from mighty_arena.models import ModelInfo, ModelRunner, _resolve_binary, _run_cmd
 from mighty_arena.orchestrator import MatchOrchestrator
+from mighty_arena.prompts import build_trick_prompt
 from mighty_arena.rules import TrickPlay, deal_game
 from mighty_arena.server import ArenaServer
 
@@ -349,6 +350,29 @@ class TestBayesNashBiddingAndDefense(unittest.TestCase):
         play = HeuristicBot.choose_play(st, 2)
         self.assertNotEqual(play["card"], "S4")
         self.assertEqual(play["card"], "D3")
+
+    def test_trick_hierarchy_places_powerless_joker_at_bottom(self):
+        st = deal_game(1, 0, seed=11)
+        st.phase = "trick_play"
+        st.declarer = 0
+        st.trump = "S"
+        st.contract = 14
+        st.friend_spec = {"type": "card", "card": "DA"}
+
+        for tnum in (1, 10):
+            st.trick_num = tnum
+            st.current_trick = []
+            p = build_trick_prompt(st, 0, [])
+            h_line = next(line for line in p.splitlines() if line.startswith("TRICK HIERARCHY:"))
+            self.assertLess(h_line.index("Trump("), h_line.index("JOKER"))
+            self.assertLess(h_line.index("LeadSuit("), h_line.index("JOKER"))
+
+        st.trick_num = 2
+        st.current_trick = []
+        p2 = build_trick_prompt(st, 0, [])
+        h_line2 = next(line for line in p2.splitlines() if line.startswith("TRICK HIERARCHY:"))
+        self.assertLess(h_line2.index("Mighty"), h_line2.index("JOKER"))
+        self.assertLess(h_line2.index("JOKER"), h_line2.index("Trump("))
 
 
 class TestArenaServerHTTPAndSSE(unittest.TestCase):

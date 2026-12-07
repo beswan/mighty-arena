@@ -94,8 +94,9 @@ def _trick_hierarchy_text(state: GameState) -> str:
     mighty = format_card_symbol(mighty_card(state.trump))
     jc_active = is_joker_call_active(state)
     joker_weak = state.trick_num in (1, 10) or jc_active
-    joker_str = "JOKER(POWERLESS)" if joker_weak else "JOKER"
-    parts = [f"{mighty}(Mighty)", joker_str]
+    parts = [f"{mighty}(Mighty)"]
+    if not joker_weak:
+        parts.append("JOKER")
     if state.trump in SUITS:
         parts.append(f"Trump({state.trump} A..2)")
     lead_s = effective_lead_suit(state)
@@ -103,7 +104,13 @@ def _trick_hierarchy_text(state: GameState) -> str:
         parts.append(f"Lead({lead_s} A..2)")
     elif not state.current_trick:
         parts.append("LeadSuit(A..2)")
-    parts.append("Off-suit(LOSES)")
+    if joker_weak:
+        why = "JokerCall" if jc_active else f"Trick {state.trick_num}"
+        parts.append(
+            f"Off-suit & JOKER(POWERLESS on {why}: 0 power, beaten by any Mighty/Trump/LeadSuit card)"
+        )
+    else:
+        parts.append("Off-suit(LOSES)")
     return " > ".join(parts)
 
 
@@ -169,13 +176,18 @@ def _tactical_hint(state: GameState, seat: int) -> str:
     ftype = (state.friend_spec or {}).get("type")
     if state.trick_num == 1:
         if is_decl and ftype == "first_trick":
-            return "TACTIC: You called first_trick Friend—do NOT win Trick 1 yourself (avoid leading Mighty/Ace) so a partner wins!"
-        if is_decl:
-            j_note = " (If leading JOKER on Trick 1, choose a non-trump suit.)" if (JOKER in state.hands[seat] and state.trump in SUITS) else ""
-            return f"TACTIC: Secure Trick-1 lead (e.g. off-suit Ace) so you can draw enemy Trumps on Trick 2.{j_note}"
-        return "TACTIC: Trick 1 (Joker powerless, no Trump lead, no JokerCall)."
+            return (
+                "RULE NOTE (Trick 1): Whoever wins Trick 1 becomes your Friend "
+                "(if Declarer wins Trick 1, no partner joins -> 1 vs 4). "
+                "Also on Trick 1: Trump lead & JokerCall are forbidden, and JOKER has 0 power "
+                "(loses to any Mighty/Trump/called-LeadSuit card)."
+            )
+        return (
+            "RULE NOTE (Trick 1): Trump lead & JokerCall are forbidden, and JOKER has 0 power "
+            "(if led, it sets a non-trump lead suit and loses to any card of that suit, Trump, or Mighty)."
+        )
     if state.trick_num == 9 and JOKER in state.hands[seat]:
-        return "TACTIC: JOKER becomes POWERLESS on Trick 10—use JOKER NOW on Trick 9!"
+        return "RULE NOTE: JOKER still has full power on Trick 9, and drops to 0 power on Trick 10."
     if is_decl and state.trump in SUITS and 2 <= state.trick_num <= 6 and not state.current_trick:
         return "TACTIC: Draw enemy Trumps early if opponents still hold Trumps."
     if not is_decl and not state.current_trick and state.trump in SUITS:
@@ -339,7 +351,7 @@ def build_trick_prompt(
         f"Trick history:\n{_format_trick_history(state)}\n"
         f"Table talk:\n{_format_chat_log(chat_log)}"
         f"{ponder_sec}{fb_sec}\n"
-        f"If leading JOKER, set joker_suit in [S,D,H,C] (must be non-trump on Trick 1). If leading {jc_card} on trick>=2, you may set joker_call=true.\n"
+        f"Joker rules: JOKER has full power only on Tricks 2..9 without JokerCall; on Trick 1, Trick 10, or JokerCall tricks JOKER has 0 power (beaten by any Mighty, Trump, or Lead-suit card). If leading JOKER, set joker_suit in [S,D,H,C] (must be non-trump on Trick 1). If leading {jc_card} on Tricks 2..9, you may set joker_call=true.\n"
         f'Reply JSON: {{"card": "<from LEGAL PLAYS>", "joker_suit": "S", "joker_call": false, "chat": "{CHAT_PLACEHOLDER}", "thought": "..."}}'
     )
 
