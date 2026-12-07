@@ -219,7 +219,7 @@ function renderState(st) {
   const isClaimed = st.claimed_by !== null && st.claimed_by !== undefined;
   const metaGameEl = document.getElementById("meta-game");
   metaGameEl.textContent =
-    st.game_num > 0 ? `제 ${st.game_num}판 (딜러: ${seatName(st.dealer)})` : "대기 중";
+    st.game_num > 0 ? `제 ${st.game_num}판\n(딜러: ${seatName(st.dealer)})` : "대기 중";
   metaGameEl.title =
     st.match_seed !== null && st.match_seed !== undefined
       ? `매치 시드: ${st.match_seed}${st.deal_seed != null ? ` / 현재 딜 시드: ${st.deal_seed}` : ""}`

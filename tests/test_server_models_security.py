@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from mighty_arena import __version__
 from mighty_arena.evaluator import build_prior_games_briefing
 from mighty_arena.models import ModelInfo, ModelRunner, _resolve_binary, _run_cmd
 from mighty_arena.orchestrator import MatchOrchestrator
@@ -277,7 +278,7 @@ class TestBriefingAndFrontendXSS(unittest.TestCase):
 
         self.assertIn("function escapeHtml", js)
         self.assertIn('id="opt-seed"', html)
-        self.assertIn("v1.0.0", html)
+        self.assertIn(f"v{__version__}", html)
         for unsafe_expr in (
             "${c.chat}",
             "${t.thought}",
@@ -339,7 +340,7 @@ class TestArenaServerHTTPAndSSE(unittest.TestCase):
                     st_idx, _, body_idx = await self._raw_request(port, "GET", "/")
                     self.assertEqual(st_idx, "HTTP/1.1 200 OK")
                     self.assertIn(b"Mighty Arena", body_idx)
-                    self.assertIn(b"v1.0.0", body_idx)
+                    self.assertIn(f"v{__version__}".encode("utf-8"), body_idx)
 
                     st_mod, _, body_mod = await self._raw_request(port, "GET", "/api/models")
                     self.assertEqual(st_mod, "HTTP/1.1 200 OK")
@@ -394,7 +395,7 @@ class TestArenaServerHTTPAndSSE(unittest.TestCase):
 
                     _, _, body_state = await self._raw_request(port, "GET", "/api/state")
                     state_json = json.loads(body_state)
-                    self.assertEqual(state_json["version"], "1.0.0")
+                    self.assertEqual(state_json["version"], __version__)
                     self.assertEqual(state_json["match_seed"], 4242)
 
                     st_pause, _, _ = await self._raw_request(port, "POST", "/api/game/pause", b"")

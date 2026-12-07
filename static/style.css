@@ -191,6 +191,7 @@ body {
   align-items: center;
 }
 .match-meta { display: flex; justify-content: center; gap: 12px; align-items: center; margin-bottom: 8px; font-size: 21px; }
+#meta-game { white-space: pre-line; line-height: 1.25; }
 .badge { background: #1f6feb; padding: 3px 10px; border-radius: 10px; font-size: 17px; font-weight: 700; }
 .contract-box { font-size: 22px; line-height: 1.45; margin-bottom: 10px; }
 #score-bar { color: var(--gold); font-weight: 700; font-size: 23px; }
