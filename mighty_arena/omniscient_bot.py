@@ -172,9 +172,42 @@ class OmniscientBot:
             (int(b.get("contract") or 0) for b in state.bid_history if b.get("action") == "bid" and b.get("seat") != seat),
             default=0,
         )
+
+        pass_ev = 0.0
+        opp_wp = 0.0
+        if state.contract is not None and state.highest_bidder is not None and state.highest_bidder != seat:
+            opp = state.highest_bidder
+            opp_s = state.trump or "S"
+            opp_c = state.contract
+            opp_h13 = list(state.hands[opp]) + list(state.kitty)
+            opp_disc = choose_kitty_discard(opp_h13, opp_s, opp_c)
+            opp_rem = [c for c in opp_h13 if c not in opp_disc]
+            tmp = GameState(
+                state.game_num, state.dealer, [list(h) for h in state.hands], list(state.kitty), trump=opp_s
+            )
+            tmp.declarer = opp
+            tmp.hands[opp] = opp_rem
+            tmp.discarded = list(opp_disc)
+            opp_f = OmniscientBot._best_partner_friend(tmp, opp)
+            tmp.friend_spec = {k: v for k, v in opp_f.items() if k in ("type", "card", "seat")}
+            is_nf = tmp.friend_spec.get("type") == "none"
+            opp_res = analyze_declarer_contract(
+                opp_rem,
+                opp_s,
+                opp_c,
+                is_no_friend=is_nf,
+                discarded_pts=sum(1 for c in opp_disc if is_point_card(c)),
+                post_kitty=True,
+            )
+            opp_wp = opp_res["actual_win_prob"]
+            opp_unit_ev = opp_res["actual_ev"] / (4.0 if is_nf else 2.0)
+            pass_ev = round(opp_unit_ev if _true_friend_seat(tmp) == seat else -opp_unit_ev, 2)
+
+        min_wp = 0.34 if state.contract is None else 0.18
         best_suit = None
         best_contract = 0
-        best_ev = 0.0
+        best_ev = -9999.0
+        best_wp = 0.0
 
         for suit in BID_SUITS:
             mc = min_bid_for_suit(suit)
@@ -191,7 +224,7 @@ class OmniscientBot:
             )
             valid_entries = [
                 e for e in res["curve"]
-                if is_valid_bid(suit, e["contract"], state.trump, state.contract) and e["win_prob"] >= 0.36
+                if is_valid_bid(suit, e["contract"], state.trump, state.contract) and e["win_prob"] >= min_wp
             ]
             if not valid_entries:
                 continue
@@ -201,20 +234,26 @@ class OmniscientBot:
                 best_ev = peak_e["ev"]
                 best_suit = suit
                 best_contract = min_e["contract"]
+                best_wp = min_e["win_prob"]
 
-        if best_suit:
+        threshold = 0.0 if state.contract is None else pass_ev + (0.35 if best_ev < 0.0 else 0.05)
+        if best_suit and best_ev > threshold:
             sym = {"S": "♠", "D": "◆", "H": "♥", "C": "♣", "NT": "NT"}[best_suit]
+            if state.contract is not None and best_ev < 0.0:
+                th = f"전패열람 방어적 주공 탈취 {best_contract}{sym} (승률 {best_wp*100:.0f}%·EV {best_ev:+.1f} > 상대 {opp_wp*100:.0f}%·패스 {pass_ev:+.1f})"
+            else:
+                th = f"전패열람 바닥포함 최적 입찰 {best_contract}{sym} (기대값 {best_ev:+.1f} > 패스 {pass_ev:+.1f})"
             return {
                 "action": "bid",
                 "suit": best_suit,
                 "contract": best_contract,
                 "chat": talk_bid(state, seat, "bid", best_suit, best_contract),
-                "thought": f"전패열람 바닥포함 최적 입찰 {best_contract}{sym} (기대값 {best_ev:+.1f})",
+                "thought": th,
             }
         return {
             "action": "pass",
             "chat": talk_bid(state, seat, "pass"),
-            "thought": "수익성 있는 입찰 없음",
+            "thought": f"수익성·탈취 우위 입찰 없음 (패스 EV {pass_ev:+.1f})",
         }
 
     @staticmethod

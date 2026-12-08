@@ -10,7 +10,8 @@ from unittest import mock
 
 from mighty_arena import __version__
 from mighty_arena.evaluator import analyze_declarer_contract, build_prior_games_briefing
-from mighty_arena.heuristic_bot import HeuristicBot, choose_kitty_discard
+from mighty_arena.heuristic_bot import HeuristicBot, choose_kitty_discard, estimate_pass_profile
+from mighty_arena.rules import JOKER
 from mighty_arena.models import ModelInfo, ModelRunner, _resolve_binary, _run_cmd
 from mighty_arena.orchestrator import MatchOrchestrator
 from mighty_arena.prompts import build_trick_prompt
@@ -394,6 +395,62 @@ class TestBayesNashBiddingAndDefense(unittest.TestCase):
         self.assertEqual(bid["action"], "bid")
         self.assertEqual(bid["suit"], "D")
         self.assertEqual(bid["contract"], 14)
+
+    def test_opponent_win_prob_and_defensive_sacrificial_takeover(self):
+        st = deal_game(1, 0, seed=42)
+        st.phase = "bidding"
+        st.trump = "H"
+        st.contract = 15
+        st.highest_bidder = 1
+        st.bid_history = [{"seat": 1, "action": "bid", "suit": "H", "contract": 15}]
+
+        # Polarized 6-card spade hand with 0 hearts, 0 Aces, no SA/JOKER faces crushing Pass EV vs 15H -> takes over at 16S
+        st.hands[3] = ["SK", "SQ", "SJ", "S9", "S7", "S4", "D8", "D4", "C6", "C2"]
+        prof_take = estimate_pass_profile(st.hands[3], st, 3)
+        self.assertGreaterEqual(prof_take["opp_win_prob"], 0.70)
+        self.assertLessEqual(prof_take["pass_ev"], -4.0)
+        bid_take = HeuristicBot.choose_bid(st, 3)
+        self.assertEqual(bid_take["action"], "bid")
+        self.assertEqual(bid_take["suit"], "S")
+        self.assertEqual(bid_take["contract"], 16)
+        self.assertIn("방어적 주공 탈취", bid_take["thought"])
+
+        # Stopper-rich hand against 15H (Joker + DA + CA + HK-H8) enjoys positive Pass EV; bids only when +EV itself
+        st.hands[3] = [JOKER, "DA", "CA", "HK", "HQ", "H8", "H4", "S6", "D3", "C5"]
+        prof_def = estimate_pass_profile(st.hands[3], st, 3)
+        self.assertGreater(prof_def["pass_ev"], 0.0)
+        self.assertLess(prof_def["opp_win_prob"], 0.55)
+
+        # Balanced defense hand without enough heart length for 16H passes cleanly on defense
+        st.hands[3] = ["SA", "DA", "HK", "H5", "S9", "D7", "D3", "C8", "C5", "C2"]
+        prof_stop = estimate_pass_profile(st.hands[3], st, 3)
+        self.assertGreater(prof_stop["pass_ev"], 0.0)
+        self.assertEqual(HeuristicBot.choose_bid(st, 3)["action"], "pass")
+
+        # 0-trump trash hand against 15H still passes rather than suffering Self Back-Run
+        st.hands[3] = ["S8", "S5", "S3", "D9", "D6", "D4", "C8", "C6", "C4", "C2"]
+        self.assertEqual(HeuristicBot.choose_bid(st, 3)["action"], "pass")
+
+    def test_unopened_pot_honest_ev_and_nt_calibration(self):
+        st = deal_game(1, 0, seed=42)
+        st.phase = "bidding"
+        st.trump = None
+        st.contract = None
+        # Marginal defensive hand with SA + scattered suits must NOT force -EV 13 open just to block later seats
+        st.hands[0] = ["SA", "S7", "D10", "D5", "HQ", "H4", "CJ", "C8", "C5", "C2"]
+        self.assertLess(analyze_declarer_contract(st.hands[0], "C", 13)["actual_ev"], 0.0)
+        self.assertEqual(HeuristicBot.choose_bid(st, 0)["action"], "pass")
+
+        # Strong NT with SA-SK-SQ + Joker + DA-DK + HA evaluates accurately for 13 NT
+        strong_nt = ["SA", "SK", "SQ", JOKER, "DA", "DK", "HA", "C4", "C3", "D2"]
+        res_strong = analyze_declarer_contract(strong_nt, "NT", 13)
+        self.assertGreaterEqual(res_strong["actual_win_prob"], 0.80)
+        self.assertGreater(res_strong["actual_ev"], 15.0)
+
+        # Weak NT lacking SA and Joker evaluates negative EV at 12 NT
+        weak_nt = ["DA", "DK", "HQ", "HJ", "CK", "C9", "S9", "S7", "D5", "H4"]
+        res_weak = analyze_declarer_contract(weak_nt, "NT", 12)
+        self.assertLess(res_weak["actual_ev"], 0.0)
 
     def test_table_talk_concise_cap(self):
         async def _run():

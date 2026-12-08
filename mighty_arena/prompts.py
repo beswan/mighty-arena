@@ -40,12 +40,11 @@ BIDDING_PAYOUT_RULE = (
     "- Bids: Min 13 (Trump) or 12 (NT), max 20. Same score: NT > Trump. Pass is permanent.\n"
     "- Payout: Ruling win (pts >= contract) -> 2-way split (Declarer +2S, Friend +S, 3 Opp -S). Opp win -> 3-way split (3 Opp +S, Declarer -2S, Friend -S). No-Friend -> Declarer +4S/-4S alone (x2).\n"
     "- Stacking x2 Multipliers: Run(20 pts), Back-Run(Opp>=10 pts), NT, No-Friend.\n"
-    "- Bidding Tactics:\n"
-    "  * BID INFERENCE: Infer hand strength & suit length from bids (Trump bid = long Trump + honors/Mighty/Joker; NT = balanced Aces/Kings; early pass = weak).\n"
-    "  * KITTY COMPRESSION: Discarding 3 weak/vulnerable cards creates voids for trump cuts—bid competitively rather than letting 13-14 pass uncontested.\n"
-    "  * OPPORTUNITY COST & BIMODAL CONTROL: Winning the auction grants 3 kitty cards (+voids/trumps), and clearing trumps snowballs into 16-20 pts. Letting an opponent play a cheap 13-14 contract hurts your Pass EV (especially if your own 5+ card suit will get ruffed on defense)—compete step-by-step when EV(Bid) > EV(Pass) and raise post-kitty if EV rises. Apply Winner's Curse mainly when multiple rivals escalate to 15+; with balanced defensive stoppers (Mighty/Joker/side Aces) against 15+, passing profits on defense.\n"
-    "  * PREEMPTIVE 13 BID: If no one has bid yet, opening 13 in a playable 4+ card suit with at least an honor/Ace forces stronger players behind you to bid 14+ or 13 NT (avoid 0-honor trash that risks Back-Run).\n"
-    "  * FRIEND-DRAFT INCENTIVE: Passing with Mighty/Joker often gets you drafted as Friend (±S with no trump/kitty control); if you also have a playable suit, prefer bidding to seize kitty, trump choice, and +2S upside."
+    "- Bidding Principles:\n"
+    "  * BID INFERENCE & KITTY COMPRESSION: Infer hand strength & suit length from bids. Winning grants 3 kitty cards (removing up to 3 losers and creating cut voids), while uncovered side losers beyond 3 hurt trump control.\n"
+    "  * HONEST STATE-BY-STATE EV: Because bid increments are discrete (13 -> 14 -> ...), do not force -EV 13 openings just to 'block' unseen hands behind you—evaluate your real win probability (missing Mighty/Joker, top trumps, off-suit Aces, Back-Run risk) and compare EV(Bid) vs EV(Pass).\n"
+    "  * OPPONENT WIN PROB & DEFENSIVE TAKEOVER: Estimate EV(Pass) from the highest bidder's conditional win probability and payout ((pts - c + 1) + 2*(c - min), Run x2) given your own stoppers and Friend chance. With strong stoppers (Mighty/Joker/off-Aces/trumps), pass to profit on defense. Conversely, if you hold ~0 stoppers and low Friend chance against a heavily favored high contract (deeply negative EV(Pass)), taking over Declarer in a playable long trump suit that avoids Back-Run (opp < 10) can beat passing (EV(Bid) > EV(Pass)) even at 20-40% own win probability.\n"
+    "  * FRIEND-DRAFT INCENTIVE: Passing with Mighty/Joker often gets you drafted as Friend (±S with no kitty/trump control); if you also hold a playable suit, compare your +2S Declarer EV vs passive Friend EV."
 )
 
 

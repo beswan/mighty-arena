@@ -5,7 +5,7 @@ from __future__ import annotations
 import random
 from typing import Any
 
-from .evaluator import analyze_declarer_contract
+from .evaluator import _norm_cdf, analyze_declarer_contract
 from .table_talk import talk_bid, talk_deal_miss, talk_friend, talk_kitty, talk_play
 from .rules import (
     BID_SUITS,
@@ -194,43 +194,115 @@ def _auction_rivals(state: GameState, seat: int) -> tuple[int, int]:
     return len(rival_seats), rival_max
 
 
-def _estimate_pass_ev(hand: list[str], state: GameState, seat: int) -> float:
-    """Estimate expected score delta of passing given Friend-draft probability and defensive vulnerability."""
+def _unit_payout_expectation(mu: float, sig: float, opp_c: int, opp_s: str) -> tuple[float, float]:
+    """Return (expected_1S_ally_score_delta, opp_win_prob) under N(mu, sig) via Mighty payout rules."""
+    base_min = 12 if opp_s == "NT" else 13
+    nt_m = 2 if opp_s == "NT" else 1
+    wp = 0.0
+    exp_u = 0.0
+    for pts in range(0, 21):
+        lo = -1e9 if pts == 0 else (pts - 0.5 - mu) / sig
+        hi = 1e9 if pts == 20 else (pts + 0.5 - mu) / sig
+        p = max(0.0, _norm_cdf(hi) - _norm_cdf(lo))
+        if pts >= opp_c:
+            wp += p
+            base_s = (pts - opp_c + 1) + 2 * (opp_c - base_min)
+            run_m = 1.60 if pts == 20 else 1.0
+            exp_u += p * base_s * nt_m * run_m
+        else:
+            base_s = opp_c - pts
+            back_m = 2.0 if pts <= 9 else (1.59 if pts == 10 else 1.0)
+            exp_u -= p * base_s * nt_m * back_m
+    return exp_u, wp
+
+
+def estimate_pass_profile(hand: list[str], state: GameState, seat: int) -> dict[str, float]:
+    """Estimate Pass EV, Opponent conditional win probability, and Friend chance given our hand."""
     if state.contract is None:
         rem_after = sum(1 for i in range(5) if i != seat and not state.passed[i])
-        has_special = ("SA" in hand) or (JOKER in hand)
-        return (-0.65 if has_special else -0.48) * rem_after
+        if rem_after == 0:
+            return {"pass_ev": 0.0, "opp_win_prob": 0.0, "p_friend": 0.0}
+        p_open = 1.0 - (0.70 ** rem_after)
+        has_sa = "SA" in hand
+        has_j = JOKER in hand
+        aces = sum(1 for s in ("D", "H", "C") if f"{s}A" in hand)
+        max_len = max(sum(1 for c in hand if card_suit(c) == s) for s in SUITS)
+        vuln_pen = 0.25 * max(0, max_len - 4)
+        cond_ev = (
+            0.30
+            if has_sa
+            else (0.10 if has_j else (0.05 if aces >= 2 else (-0.50 if aces == 1 else -0.95)))
+        ) - vuln_pen
+        return {"pass_ev": round(p_open * cond_ev, 2), "opp_win_prob": 0.0, "p_friend": 0.0}
 
     opp_s = state.trump or "S"
     opp_c = state.contract
+    base_min = 12 if opp_s == "NT" else 13
     opp_m = mighty_card(opp_s)
-    eff_c = opp_c + (1 if opp_s == "NT" else 0)
-    nt_m = 2 if opp_s == "NT" else 1
+    has_opp_m = opp_m in hand
+    has_j = JOKER in hand
+    has_opp_ta = (opp_s in SUITS) and (f"{opp_s}A" in hand) and (f"{opp_s}A" != opp_m)
     off_aces = sum(1 for s in SUITS if s != opp_s and f"{s}A" in hand and f"{s}A" != opp_m)
-    p_friend = 0.88 if opp_m in hand else (0.50 if JOKER in hand else min(0.35, 0.08 + 0.10 * off_aces))
-    opp_t_len = (
-        sum(1 for c in hand if card_suit(c) == opp_s and c != opp_m)
-        if opp_s in SUITS
-        else 0
+    off_prot_k = sum(
+        1 for s in SUITS if s != opp_s and f"{s}A" in hand and f"{s}K" in hand and f"{s}A" != opp_m
     )
+
+    if has_opp_m:
+        p_friend = 0.85 if opp_c <= 16 else 0.65
+    elif has_j:
+        p_friend = 0.42 if opp_c <= 16 else 0.30
+    elif has_opp_ta:
+        p_friend = min(0.32, 0.16 + 0.06 * off_aces)
+    else:
+        p_friend = min(0.24, 0.03 + 0.07 * off_aces)
+
+    opp_t_cards = [c for c in hand if card_suit(c) == opp_s and c != opp_m] if opp_s in SUITS else []
+    opp_t_len = len(opp_t_cards)
+    opp_t_hon = sum(
+        w
+        for r, w in (("A", 0.75), ("K", 0.50), ("Q", 0.30))
+        if any(card_rank(c) == r for c in opp_t_cards)
+    )
+    has_jc = (joker_call_card(opp_s) in hand) and (not has_j)
     max_side_len = max(
         (sum(1 for c in hand if card_suit(c) == s and c != opp_m) for s in SUITS if s != opp_s),
         default=0,
     )
-    def_vuln = 0.45 * max(0, max_side_len - 4) + (
-        0.35 if opp_s in SUITS and opp_t_len <= 1 else 0.0
+
+    prior_mu = base_min + 0.60 + 0.82 * (opp_c - base_min)
+    sig = 2.95 if opp_s != "NT" else 3.25
+
+    extra_ally = (1.05 if (has_opp_m and has_j) else 0.0) + 0.45 * off_aces + 0.25 * max(0, opp_t_len - 1)
+    mu_friend = min(19.0, prior_mu + 0.25 * (extra_ally - 0.45))
+    u_friend, wp_friend = _unit_payout_expectation(mu_friend, sig, opp_c, opp_s)
+
+    def_stoppers = (
+        (1.35 if has_opp_m else 0.0)
+        + (1.15 if has_j else 0.0)
+        + 0.65 * off_aces
+        + 0.30 * off_prot_k
+        + (0.25 if has_jc else 0.0)
+        + opp_t_hon
+        + 0.32 * max(0, opp_t_len - 2)
     )
-    stoppers = (
-        (1.25 if opp_m in hand else 0.0)
-        + (1.05 if JOKER in hand else 0.0)
-        + 0.55 * off_aces
-        + (0.45 if opp_t_len >= 4 else 0.0)
-        - def_vuln
+    def_vuln = 0.38 * max(0, max_side_len - 4) + (
+        0.42 if (opp_s in SUITS and opp_t_len == 0) else (0.18 if (opp_s in SUITS and opp_t_len == 1) else 0.0)
     )
-    base_u = 2.35 - 0.85 * (eff_c - 13)
-    u_if_friend = base_u + 0.35
-    u_if_opp = base_u - 0.75 * (stoppers - 0.55)
-    return p_friend * (nt_m * u_if_friend) + (1.0 - p_friend) * (-nt_m * u_if_opp)
+    mu_opp = max(7.0, min(19.0, prior_mu + 0.75 * (0.85 - def_stoppers) + def_vuln))
+    u_opp, wp_opp = _unit_payout_expectation(mu_opp, sig, opp_c, opp_s)
+
+    pass_ev = p_friend * u_friend + (1.0 - p_friend) * (-u_opp)
+    opp_wp = p_friend * wp_friend + (1.0 - p_friend) * wp_opp
+    return {
+        "pass_ev": round(pass_ev, 2),
+        "opp_win_prob": round(opp_wp, 3),
+        "p_friend": round(p_friend, 2),
+    }
+
+
+def _estimate_pass_ev(hand: list[str], state: GameState, seat: int) -> float:
+    """Estimate expected score delta of passing given Friend-draft probability and opponent conditional EV."""
+    return estimate_pass_profile(hand, state, seat)["pass_ev"]
 
 
 class HeuristicBot:
@@ -253,7 +325,10 @@ class HeuristicBot:
     def choose_bid(state: GameState, seat: int) -> dict[str, Any]:
         hand = state.hands[seat]
         rivals, rmax = _auction_rivals(state, seat)
-        pass_ev = _estimate_pass_ev(hand, state, seat)
+        prof = estimate_pass_profile(hand, state, seat)
+        pass_ev = prof["pass_ev"]
+        opp_wp = prof["opp_win_prob"]
+        min_wp_gate = 0.34 if state.contract is None else 0.18
 
         best_suit: str | None = None
         best_contract = 0
@@ -280,46 +355,59 @@ class HeuristicBot:
                 continue
             min_e = valid_entries[0]
             peak_e = max(valid_entries, key=lambda e: e["ev"])
-            # Step-bid minimum legal increment, valuing post-kitty upgrade optionality
-            option_ev = 0.55 * min_e["ev"] + 0.45 * peak_e["ev"]
+            # Step-bid minimum legal increment, valuing post-kitty revision/suit-switch optionality
+            kitty_opt = 0.45 if min_e["contract"] <= 13 else (0.25 if min_e["contract"] == 14 else 0.0)
+            option_ev = round(0.55 * min_e["ev"] + 0.45 * peak_e["ev"] + kitty_opt, 2)
             if option_ev > raw_best_ev:
                 raw_best_ev = option_ev
                 raw_best_suit = suit
                 raw_best_c = min_e["contract"]
                 raw_best_wp = min_e["win_prob"]
-            if min_e["win_prob"] >= 0.30 and option_ev > best_option_ev:
+            if min_e["win_prob"] >= min_wp_gate and option_ev > best_option_ev:
                 best_option_ev = option_ev
                 best_suit = suit
                 best_contract = min_e["contract"]
                 best_wp = min_e["win_prob"]
 
         suit_syms = {"S": "♠", "D": "◆", "H": "♥", "C": "♣", "NT": "NT"}
-        min_floor = -2.2 if state.contract is not None else -99.0
-        if best_suit and best_option_ev > max(pass_ev, min_floor):
+        if state.contract is None:
+            threshold = pass_ev
+        else:
+            threshold = pass_ev + (0.35 if best_option_ev < 0.0 else 0.05)
+
+        if best_suit and best_option_ev > threshold:
             sym = suit_syms[best_suit]
+            if state.contract is not None and best_option_ev < 0.0:
+                thought = (
+                    f"방어적 주공 탈취 {best_contract}{sym} "
+                    f"(내 승률 {best_wp*100:.0f}%·EV {best_option_ev:+.1f} > 상대 승률 {opp_wp*100:.0f}%·패스 {pass_ev:+.1f})"
+                )
+            else:
+                thought = (
+                    f"기대값 우위 입찰 {best_contract}{sym} "
+                    f"(승률 {best_wp*100:.0f}%·EV {best_option_ev:+.1f} > 패스 {pass_ev:+.1f})"
+                )
             return {
                 "action": "bid",
                 "suit": best_suit,
                 "contract": best_contract,
                 "chat": talk_bid(state, seat, "bid", best_suit, best_contract),
-                "thought": (
-                    f"베이지안 내시 입찰 {best_contract}{sym} "
-                    f"(EV {best_option_ev:+.1f} > 패스 {pass_ev:+.1f}, 승률 {best_wp*100:.0f}%)"
-                ),
+                "thought": thought,
             }
 
+        opp_note = f", 상대 승률 {opp_wp*100:.0f}%" if state.contract is not None else ""
         if best_suit:
             pass_thought = (
-                f"입찰 기대값 부족으로 패스 (최고 {best_contract}{suit_syms[best_suit]}: "
-                f"승률 {best_wp*100:.0f}%, EV {best_option_ev:+.1f} <= 패스 {pass_ev:+.1f})"
+                f"패스 기대값 우위로 패스 (최고 {best_contract}{suit_syms[best_suit]}: "
+                f"승률 {best_wp*100:.0f}%, EV {best_option_ev:+.1f} <= 기준 {threshold:+.1f}{opp_note})"
             )
         elif raw_best_suit:
             pass_thought = (
-                f"승률 30% 미달로 패스 (최고 {raw_best_c}{suit_syms[raw_best_suit]}: "
-                f"승률 {raw_best_wp*100:.0f}%, EV {raw_best_ev:+.1f})"
+                f"백런 위험(최저 승률 {min_wp_gate*100:.0f}% 미달)으로 패스 (최고 {raw_best_c}{suit_syms[raw_best_suit]}: "
+                f"승률 {raw_best_wp*100:.0f}%, EV {raw_best_ev:+.1f}, 패스 {pass_ev:+.1f}{opp_note})"
             )
         else:
-            pass_thought = "추가 입찰 불가 (최고 공약 도달)"
+            pass_thought = f"추가 입찰 불가 (최고 공약 도달, 패스 {pass_ev:+.1f})"
 
         return {
             "action": "pass",

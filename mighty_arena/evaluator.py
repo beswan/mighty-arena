@@ -47,6 +47,7 @@ def _hand_expected_mean_and_ctrl(
     side_run_bonus = 0.0
     trump_honors = 0.0
     nt_run_bonus = 0.0
+    uncovered_losers = 0.0
 
     for s in SUITS:
         sc = [c for c in hand_10 if card_suit(c) == s and c != mighty]
@@ -59,31 +60,48 @@ def _hand_expected_mean_and_ctrl(
                 if "K" in ranks:
                     off_protected_kings += 1.0
                     if "Q" in ranks:
-                        nt_run_bonus += 0.75 + max(0, cnt - 3) * 0.45
+                        nt_run_bonus += 0.85 + max(0, cnt - 3) * 0.45
+                    elif cnt >= 4:
+                        nt_run_bonus += 0.35 * (cnt - 3)
                 elif cnt >= 4:
-                    nt_run_bonus += 0.35 * (cnt - 2)
+                    nt_run_bonus += 0.30 * (cnt - 2)
+            elif "K" in ranks and has_mighty and s == "S":
+                # SK is directly protected by SA (Mighty in NT)
+                off_protected_kings += 1.0
+                if "Q" in ranks:
+                    nt_run_bonus += 0.80 + max(0, cnt - 2) * 0.40
             elif "K" in ranks and cnt >= 3:
-                off_protected_kings += 0.35
+                off_protected_kings += 0.45 if ("Q" in ranks or has_mighty or has_joker) else 0.25
         else:
             if s == trump:
-                for rk, w in (("A", 1.9), ("K", 1.35), ("Q", 0.85), ("J", 0.35), ("10", 0.15)):
+                for rk, w in (("A", 2.1), ("K", 1.50), ("Q", 0.95), ("J", 0.40), ("10", 0.20)):
                     if rk in ranks:
                         trump_honors += w
             else:
+                w_s = 0.0
                 if "A" in ranks:
                     off_aces += 1
+                    w_s += 1.0
                     if cnt == 1:
                         singleton_aces += 1.0  # Cashes T1 and immediately clears into a void
                     elif "K" in ranks:
                         off_protected_kings += 1.0
+                        w_s += 1.0
                         if cnt == 2:
                             singleton_aces += 0.5  # A-K doubleton clears into a void
                 elif "K" in ranks and cnt >= 3:
                     off_protected_kings += 0.35
-                if cnt >= 4:
-                    h_boost = 0.25 if any(r in ranks for r in ("A", "K", "Q")) else 0.10
-                    m_boost = 0.25 if (not has_mighty and card_suit(mighty) == s) else 0.0
-                    side_run_bonus += (cnt - 3) * (0.30 + h_boost + m_boost)
+                    w_s += 0.35
+                elif "K" in ranks and has_mighty and card_suit(mighty) == s:
+                    off_protected_kings += 0.65
+                    w_s += 0.65
+                uncovered_losers += max(0.0, cnt - w_s)
+                has_seq = ("A" in ranks and ("K" in ranks or "Q" in ranks)) or ("K" in ranks and "Q" in ranks)
+                is_friend_mighty_suit = (not has_mighty) and (card_suit(mighty) == s)
+                if cnt >= 4 and (has_seq or is_friend_mighty_suit):
+                    h_boost = 0.25 if has_seq else 0.05
+                    m_boost = 0.25 if is_friend_mighty_suit else 0.0
+                    side_run_bonus += (cnt - 3) * (0.28 + h_boost + m_boost)
 
     # Combinatorial 3-of-43 unseen kitty pickup expectation before kitty exchange
     kitty_gain = 0.0
@@ -94,38 +112,42 @@ def _hand_expected_mean_and_ctrl(
                 13 - suit_counts[trump] - (1 if card_suit(mighty) == trump and has_mighty else 0),
             )
             kitty_gain += (3.0 * unseen_t / 43.0) * 0.72
+        else:
+            kitty_gain += 0.25
         unseen_sp = (0 if has_mighty else 1) + (0 if has_joker else 1)
         unseen_ac = max(0, 3 - off_aces)
         kitty_gain += (3.0 / 43.0) * (unseen_sp * 1.6 + unseen_ac * 0.8)
 
-    mean = 4.65 + kitty_gain
+    mean = 5.05 + kitty_gain
     if has_mighty and has_joker:
         mean += 3.55
     elif has_mighty:
-        mean += 2.05
+        mean += 1.95
     elif has_joker:
-        mean += 1.75
+        mean += 1.80
 
     if trump == "NT":
-        mean += off_aces * 1.18 + off_protected_kings * 0.75 + nt_run_bonus
+        mean += 0.30 + off_aces * 1.15 + off_protected_kings * 1.05 + nt_run_bonus
         voids = sum(1 for s in SUITS if suit_counts[s] == 0)
-        mean -= voids * 0.35
+        mean -= voids * 0.30
     else:
         t_len = suit_counts.get(trump, 0)
-        mean += max(0, t_len - 2) * 0.88 + trump_honors * 0.55
-        mean += off_aces * 0.95 + off_protected_kings * 0.45 + side_run_bonus
+        mean += max(0, t_len - 2) * 0.90 + trump_honors * 0.56
+        mean += off_aces * 0.92 + off_protected_kings * 0.45 + side_run_bonus
         eff_voids = sum(1 for s in SUITS if s != trump and suit_counts[s] == 0) + singleton_aces * 0.70
         if post_kitty:
             mean += eff_voids * 0.65
+            mean -= max(0.0, uncovered_losers - 1.0) * 0.26
         else:
             short_weak = sum(1 for s in SUITS if s != trump and 1 <= suit_counts[s] <= 2)
             mean += eff_voids * 0.48 + min(2, short_weak) * 0.35
+            mean -= max(0.0, uncovered_losers - 3.0) * 0.24
 
     if not is_no_friend:
         if not has_mighty:
             mean += 2.55
         elif not has_joker:
-            mean += 2.15
+            mean += 2.10
         else:
             mean += 1.50
     else:
@@ -136,7 +158,7 @@ def _hand_expected_mean_and_ctrl(
         mean -= 0.25 * max(0, rival_bidders - 1) + 0.22 * max(0, rival_max_contract - 13)
 
     mean = max(5.0, min(19.2, mean))
-    p_ctrl = 1.0 / (1.0 + math.exp(-(mean - 14.2) / 1.55))
+    p_ctrl = 1.0 / (1.0 + math.exp(-(mean - 13.7) / 1.55))
     p_ctrl = max(0.05, min(0.95, p_ctrl))
     return mean, p_ctrl
 
@@ -158,7 +180,7 @@ def _hand_expected_mean_and_std(
         rival_bidders=rival_bidders,
         rival_max_contract=rival_max_contract,
     )
-    std = 2.80 if trump == "NT" else (2.65 if post_kitty else 2.95)
+    std = 3.25 if trump == "NT" else (2.65 if post_kitty else 2.95)
     return mean, std
 
 
@@ -184,15 +206,15 @@ def analyze_declarer_contract(
         rival_bidders=rival_bidders,
         rival_max_contract=rival_max_contract,
     )
-    max_pts = max(0, 20 - discarded_pts)
+    max_pts = max(0, 20 - discarded_pts) if post_kitty else 20
     if post_kitty and discarded_pts > 0:
         mean = min(mean, max_pts - 0.3)
 
-    delta = 3.2 if actual_trump == "NT" else (5.0 if post_kitty else 5.2)
+    delta = 4.4 if actual_trump == "NT" else (4.6 if post_kitty else 4.8)
     mu_hi = min(max_pts - 0.2, mean + (1.0 - p_ctrl) * delta)
     mu_lo = max(3.0, mean - p_ctrl * delta)
-    sig_hi = 1.55 if post_kitty else 1.70
-    sig_lo = 1.90 if post_kitty else 2.10
+    sig_hi = 1.65 if actual_trump == "NT" else (1.55 if post_kitty else 1.70)
+    sig_lo = 2.20 if actual_trump == "NT" else (1.90 if post_kitty else 2.10)
 
     probs: list[tuple[int, float]] = []
     for pts in range(0, max_pts + 1):
@@ -224,13 +246,16 @@ def analyze_declarer_contract(
             if pts >= c:
                 win_prob_raw += p
                 base_s = (pts - c + 1) + 2 * (c - base_min)
-                run_mult = 2 if pts == 20 else 1
+                run_mult = (2.0 if pts == 20 else 1.0) if post_kitty else (1.60 if pts == 20 else 1.0)
                 s_val = base_s * nt_mult * nf_mult * run_mult
                 total_payout += p * decl_share * s_val
             else:
                 base_s = c - pts
                 opp_pts = max_pts - pts
-                back_mult = 2 if opp_pts >= 10 else 1
+                if post_kitty:
+                    back_mult = 2.0 if opp_pts >= 10 else 1.0
+                else:
+                    back_mult = 2.0 if pts <= 9 else (1.59 if pts == 10 else 1.0)
                 s_val = base_s * nt_mult * nf_mult * back_mult
                 total_payout -= p * decl_share * s_val
 
