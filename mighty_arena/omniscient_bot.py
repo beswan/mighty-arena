@@ -81,22 +81,24 @@ class OmniscientBot:
     """Perfect-information solver that inspects all 5 hands and picks the optimal move."""
 
     @staticmethod
-    def _best_partner_friend(state: GameState, seat: int) -> dict[str, Any]:
+    def _best_partner_friend(
+        state: GameState, seat: int, chat_log: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any]:
         mighty = mighty_card(state.trump)
         for s in range(5):
             if s != seat and mighty in state.hands[s]:
                 spec = {"type": "card", "card": mighty}
-                return {**spec, "chat": talk_friend(state.trump, spec), "thought": f"전패열람: S{s}가 마이티 보유"}
+                return {**spec, "chat": talk_friend(state.trump, spec, state=state, seat=seat, chat_log=chat_log), "thought": f"전패열람: S{s}가 마이티 보유"}
         for s in range(5):
             if s != seat and JOKER in state.hands[s]:
                 spec = {"type": "card", "card": JOKER}
-                return {**spec, "chat": talk_friend(state.trump, spec), "thought": f"전패열람: S{s}가 조커 보유"}
+                return {**spec, "chat": talk_friend(state.trump, spec, state=state, seat=seat, chat_log=chat_log), "thought": f"전패열람: S{s}가 조커 보유"}
         best_s = max(
             (s for s in range(5) if s != seat),
             key=lambda s: sum(_card_power(c, state.trump, 2) for c in state.hands[s]),
         )
         spec = {"type": "player", "seat": best_s}
-        return {**spec, "chat": talk_friend(state.trump, spec), "thought": f"전패열람 최강 파트너 S{best_s}"}
+        return {**spec, "chat": talk_friend(state.trump, spec, state=state, seat=seat, chat_log=chat_log), "thought": f"전패열람 최강 파트너 S{best_s}"}
 
     @staticmethod
     def _rollout_ruling_points(
@@ -163,7 +165,9 @@ class OmniscientBot:
         }
 
     @staticmethod
-    def choose_bid(state: GameState, seat: int) -> dict[str, Any]:
+    def choose_bid(
+        state: GameState, seat: int, chat_log: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any]:
         hand13 = state.hands[seat] + state.kitty
         rivals = len(
             {b.get("seat") for b in state.bid_history if b.get("action") == "bid" and b.get("seat") != seat}
@@ -247,17 +251,19 @@ class OmniscientBot:
                 "action": "bid",
                 "suit": best_suit,
                 "contract": best_contract,
-                "chat": talk_bid(state, seat, "bid", best_suit, best_contract),
+                "chat": talk_bid(state, seat, "bid", best_suit, best_contract, chat_log=chat_log),
                 "thought": th,
             }
         return {
             "action": "pass",
-            "chat": talk_bid(state, seat, "pass"),
+            "chat": talk_bid(state, seat, "pass", chat_log=chat_log),
             "thought": f"수익성·탈취 우위 입찰 없음 (패스 EV {pass_ev:+.1f})",
         }
 
     @staticmethod
-    def choose_kitty(state: GameState, seat: int) -> dict[str, Any]:
+    def choose_kitty(
+        state: GameState, seat: int, chat_log: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any]:
         hand13 = list(state.hands[seat])
         old_t = state.trump or "S"
         old_c = state.contract or 13
@@ -324,13 +330,15 @@ class OmniscientBot:
             "discard": best_disc,
             "new_suit": best_suit,
             "new_contract": best_c,
-            "chat": talk_kitty(old_t, old_c, best_suit, best_c),
+            "chat": talk_kitty(old_t, old_c, best_suit, best_c, state=state, seat=seat, chat_log=chat_log),
             "thought": f"전패열람 바닥 버리기: {[format_card_symbol(c) for c in best_disc]} (롤아웃 {best_sim_pts}점 -> {best_c}{best_suit})",
         }
 
     @staticmethod
-    def choose_friend(state: GameState, seat: int) -> dict[str, Any]:
-        partner_spec = OmniscientBot._best_partner_friend(state, seat)
+    def choose_friend(
+        state: GameState, seat: int, chat_log: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any]:
+        partner_spec = OmniscientBot._best_partner_friend(state, seat, chat_log=chat_log)
         p_pts, _ = OmniscientBot._rollout_ruling_points(
             state, seat, state.trump or "S", state.hands[seat], state.discarded, partner_spec
         )
@@ -350,17 +358,22 @@ class OmniscientBot:
                 spec = {"type": "none"}
                 return {
                     **spec,
-                    "chat": talk_friend(state.trump, spec),
+                    "chat": talk_friend(state.trump, spec, state=state, seat=seat, chat_log=chat_log),
                     "thought": f"전패열람: 노프렌드 롤아웃 {nf_pts}점 (기대수익 {nf_pay} > {p_pay})",
                 }
         return partner_spec
 
     @staticmethod
-    def choose_play(state: GameState, seat: int, quiet: bool = False) -> dict[str, Any]:
+    def choose_play(
+        state: GameState,
+        seat: int,
+        quiet: bool = False,
+        chat_log: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         legal = legal_plays(state, seat)
         allowed_js = valid_joker_lead_suits(state)
         if len(legal) == 1:
-            chat_out, btag = ("", "") if quiet else talk_play(state, seat, legal[0], False)
+            chat_out, btag = ("", "") if quiet else talk_play(state, seat, legal[0], False, chat_log=chat_log)
             th = f"외통 선택 | [{btag}]" if btag else "외통 선택"
             return {
                 "card": legal[0],
@@ -396,7 +409,7 @@ class OmniscientBot:
                 best_cand = (card, j_suit, j_call)
 
         c_out, js_out, jc_out = best_cand
-        chat_out, btag = ("", "") if quiet else talk_play(state, seat, c_out, jc_out)
+        chat_out, btag = ("", "") if quiet else talk_play(state, seat, c_out, jc_out, chat_log=chat_log)
         thought = f"전패열람 최적 수: {format_card_symbol(c_out)} (평가치 {best_val:+.2f})"
         if btag:
             thought = f"{thought} | [{btag}]"

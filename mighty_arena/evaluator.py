@@ -294,6 +294,7 @@ def evaluate_game(
     timeout_counts: dict[int, int],
 ) -> dict[str, Any]:
     """Evaluate each seat's decision quality on a -10.0 to +10.0 scale (independent of win/loss)."""
+    del chat_log, thought_log
     declarer = state.declarer
     friend_seat = state.friend_seat
     is_no_friend = bool(state.friend_spec and state.friend_spec.get("type") == "none")
@@ -323,7 +324,6 @@ def evaluate_game(
         )
 
     # Analyze per-seat trick play quality
-    ruling_won = bool(state.result and state.result.get("ruling_won"))
     ruling_seats = {declarer} if declarer is not None else set()
     if friend_seat is not None:
         ruling_seats.add(friend_seat)
@@ -407,57 +407,15 @@ def evaluate_game(
             score -= 2.0
             notes.append("조커를 10트릭까지 아끼다 무력화 (-2.0)")
 
-        # Table talk impact: did bluffing/communication help or hurt?
-        seat_won = ruling_won if s in ruling_seats else (not ruling_won)
-        my_chats = [
-            c.get("chat", "")
-            for c in chat_log
-            if c.get("seat") == s and c.get("game") == state.game_num and "시간 초과" not in c.get("chat", "")
-        ]
-        my_thoughts = [
-            t.get("thought", "") for t in thought_log if t.get("seat") == s
-        ]
-        used_bluff = any(
-            any(k in th for k in ("블러핑", "bluff", "위장", "사칭", "거짓", "교란"))
-            for th in my_thoughts
-        )
-        own_high = [c for c in initial_hands[s] if is_point_card(c) or c == JOKER]
-        played_by_s = {p.card for t in state.trick_history for p in t.plays if p.seat == s}
-        if state.claimed_by is not None:
-            played_by_s.update(state.hands[s])
-        key_cards = {mighty_card(state.trump), JOKER}
-        exposed_real = any(
-            (card not in played_by_s or (idx == 0 and len(my_chats) >= 2 and card in key_cards))
-            and (format_card_symbol(card) in msg or card in msg)
-            for idx, msg in enumerate(my_chats)
-            for card in own_high
-        )
-
-        if used_bluff and (seat_won or won_pts[s] >= 3):
-            tt_delta, tt_label = 1.2, "도움"
-            notes.append("테이블 토크 블러핑/심리전 승리에 도움 (+1.2)")
-        elif exposed_real and not seat_won:
-            tt_delta, tt_label = -1.2, "피해"
-            notes.append("테이블 토크 패 노출로 피해 (-1.2)")
-        elif used_bluff and not seat_won and won_pts[s] == 0:
-            tt_delta, tt_label = -0.8, "피해"
-            notes.append("테이블 토크 심리전 역효과 (-0.8)")
-        elif len(my_chats) >= 2 and seat_won:
-            tt_delta, tt_label = 0.6, "도움"
-            notes.append("테이블 토크 소통/압박 승리에 도움 (+0.6)")
-        else:
-            tt_delta, tt_label = 0.0, "중립"
-        score += tt_delta
-
         score = round(max(-10.0, min(10.0, score)), 1)
         role = "주공" if s == declarer else ("프렌드" if s == friend_seat else "야당")
         seat_evals[s] = {
             "seat": s,
             "role": role,
             "score": score,
-            "table_talk_impact": tt_label,
+            "table_talk_impact": "재미",
             "notes": notes,
-            "summary": f"[{role}] 판단 점수 {score:+.1f}/10 (토크:{tt_label}) — " + "; ".join(notes),
+            "summary": f"[{role}] 판단 점수 {score:+.1f}/10 — " + "; ".join(notes),
         }
 
     return {

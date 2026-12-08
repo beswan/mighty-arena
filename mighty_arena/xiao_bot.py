@@ -73,7 +73,9 @@ class XiaoBot:
         return {"deal_miss": True, "chat": talk_deal_miss(seat, True), "thought": "Xiao: eligible deal miss"}
 
     @staticmethod
-    def choose_bid(state: GameState, seat: int) -> dict[str, Any]:
+    def choose_bid(
+        state: GameState, seat: int, chat_log: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any]:
         hand = state.hands[seat]
         has_joker = JOKER in hand
         best_suit = None
@@ -107,13 +109,15 @@ class XiaoBot:
                     "action": "bid",
                     "suit": best_suit,
                     "contract": next_c,
-                    "chat": talk_bid(state, seat, "bid", best_suit, next_c),
+                    "chat": talk_bid(state, seat, "bid", best_suit, next_c, chat_log=chat_log),
                     "thought": f"Xiao GetKirudable: cap={best_cap}{sym}",
                 }
-        return {"action": "pass", "chat": talk_bid(state, seat, "pass"), "thought": "Xiao: pass"}
+        return {"action": "pass", "chat": talk_bid(state, seat, "pass", chat_log=chat_log), "thought": "Xiao: pass"}
 
     @staticmethod
-    def choose_kitty(state: GameState, seat: int) -> dict[str, Any]:
+    def choose_kitty(
+        state: GameState, seat: int, chat_log: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any]:
         hand = list(state.hands[seat])
         trump = state.trump or "S"
         mighty = mighty_card(trump)
@@ -134,32 +138,38 @@ class XiaoBot:
             "discard": discard,
             "new_suit": trump,
             "new_contract": c_val,
-            "chat": talk_kitty(trump, c_val, trump, c_val),
+            "chat": talk_kitty(trump, c_val, trump, c_val, state=state, seat=seat, chat_log=chat_log),
             "thought": f"Xiao discard: {[format_card_symbol(c) for c in discard]}",
         }
 
     @staticmethod
-    def choose_friend(state: GameState, seat: int) -> dict[str, Any]:
+    def choose_friend(
+        state: GameState, seat: int, chat_log: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any]:
         hand = state.hands[seat]
         mighty = mighty_card(state.trump)
         if mighty not in hand:
             spec = {"type": "card", "card": mighty}
-            return {**spec, "chat": talk_friend(state.trump, spec), "thought": "Xiao: Mighty friend"}
+            return {**spec, "chat": talk_friend(state.trump, spec, state=state, seat=seat, chat_log=chat_log), "thought": "Xiao: Mighty friend"}
         if JOKER not in hand:
             spec = {"type": "card", "card": JOKER}
-            return {**spec, "chat": talk_friend(state.trump, spec), "thought": "Xiao: Joker friend"}
+            return {**spec, "chat": talk_friend(state.trump, spec, state=state, seat=seat, chat_log=chat_log), "thought": "Xiao: Joker friend"}
         if state.trump in SUITS:
             ta = f"{state.trump}A"
             if ta not in hand:
                 spec = {"type": "card", "card": ta}
-                return {**spec, "chat": talk_friend(state.trump, spec), "thought": "Xiao: Trump A friend"}
+                return {**spec, "chat": talk_friend(state.trump, spec, state=state, seat=seat, chat_log=chat_log), "thought": "Xiao: Trump A friend"}
         spec = {"type": "first_trick"}
-        return {**spec, "chat": talk_friend(state.trump, spec), "thought": "Xiao: first_trick friend"}
+        return {**spec, "chat": talk_friend(state.trump, spec, state=state, seat=seat, chat_log=chat_log), "thought": "Xiao: first_trick friend"}
 
     @staticmethod
-    def choose_play(state: GameState, seat: int) -> dict[str, Any]:
+    def choose_play(
+        state: GameState, seat: int, chat_log: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any]:
         move = XiaoBot._choose_play_core(state, seat)
-        chat, bluff_tag = talk_play(state, seat, move["card"], bool(move.get("joker_call", False)))
+        chat, bluff_tag = talk_play(
+            state, seat, move["card"], bool(move.get("joker_call", False)), chat_log=chat_log
+        )
         thought = f"{move['thought']} | [{bluff_tag}]" if bluff_tag else move["thought"]
         return {**move, "chat": chat, "thought": thought}
 

@@ -402,27 +402,38 @@ class TestOrchestratorMockGame(unittest.TestCase):
         st.trump = "S"
         st.contract = 13
         prompt = build_trick_prompt(st, 1, [])
-        self.assertIn("TABLE TALK REASONING", prompt)
-        self.assertIn("intentionally lie/bluff", prompt)
+        self.assertIn("Witty Tiki-Taka", prompt)
+        self.assertNotIn("TABLE TALK REASONING", prompt)
         self.assertIn("KNOWN PUBLIC VOIDS:", prompt)
 
-        chat_log = [{"seat": 2, "name": "Bot2", "chat": "조커 들고 있어요", "game": 1}]
-        res = HeuristicBot.choose_play(st, 1, chat_log)
-        self.assertIn(res["card"], legal_plays(st, 1))
+        # Card play choice must be 100% invariant to deceptive table-talk claims
+        fake_chat = [{"seat": 2, "name": "Bot2", "chat": "스페이드 없어요 조커 들고 있어요", "game": 1}]
+        res_chat = HeuristicBot.choose_play(st, 1, fake_chat)
+        res_mute = HeuristicBot.choose_play(st, 1, [])
+        self.assertIn(res_chat["card"], legal_plays(st, 1))
+        self.assertEqual(res_chat["card"], res_mute["card"])
 
         st.result = {"ruling_won": True}
         st.hands[0] = ["SA", "SK", "SQ", "SJ", "S10", "H2", "H3", "D2", "D3", "C2"]
-        fb = evaluate_game(
+        fb_talk = evaluate_game(
             st,
             [list(h) for h in st.hands],
             [
-                {"seat": 0, "chat": "기루다 넉넉합니다~", "game": 1},
-                {"seat": 2, "chat": "제가 조커 들고 있어요", "game": 1},
+                {"seat": 0, "chat": "기루다 넉넉합니다~ 오늘 크게 갑니다ㅋㅋ", "game": 1},
+                {"seat": 2, "chat": "이재명님 벌써 김칫국 드시네요ㅎㅎ", "game": 1},
             ],
             [{"seat": 0, "thought": "블러핑: 기루다 과시"}],
             {0: 0, 1: 0, 2: 0, 3: 0, 4: 0},
         )
-        self.assertEqual(fb["seats"][0]["table_talk_impact"], "도움")
+        fb_quiet = evaluate_game(
+            st,
+            [list(h) for h in st.hands],
+            [],
+            [],
+            {0: 0, 1: 0, 2: 0, 3: 0, 4: 0},
+        )
+        self.assertEqual(fb_talk["seats"][0]["table_talk_impact"], "재미")
+        self.assertEqual(fb_talk["seats"][0]["score"], fb_quiet["seats"][0]["score"])
 
     def test_kitty_discard_vulnerable_singleton_point_card(self):
         st = deal_game(1, 0, seed=1)

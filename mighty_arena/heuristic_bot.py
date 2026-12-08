@@ -322,7 +322,9 @@ class HeuristicBot:
         }
 
     @staticmethod
-    def choose_bid(state: GameState, seat: int) -> dict[str, Any]:
+    def choose_bid(
+        state: GameState, seat: int, chat_log: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any]:
         hand = state.hands[seat]
         rivals, rmax = _auction_rivals(state, seat)
         prof = estimate_pass_profile(hand, state, seat)
@@ -391,7 +393,7 @@ class HeuristicBot:
                 "action": "bid",
                 "suit": best_suit,
                 "contract": best_contract,
-                "chat": talk_bid(state, seat, "bid", best_suit, best_contract),
+                "chat": talk_bid(state, seat, "bid", best_suit, best_contract, chat_log=chat_log),
                 "thought": thought,
             }
 
@@ -411,12 +413,14 @@ class HeuristicBot:
 
         return {
             "action": "pass",
-            "chat": talk_bid(state, seat, "pass"),
+            "chat": talk_bid(state, seat, "pass", chat_log=chat_log),
             "thought": pass_thought,
         }
 
     @staticmethod
-    def choose_kitty(state: GameState, seat: int) -> dict[str, Any]:
+    def choose_kitty(
+        state: GameState, seat: int, chat_log: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any]:
         hand13 = list(state.hands[seat])
         old_t = state.trump or "S"
         old_c = state.contract or 13
@@ -462,12 +466,14 @@ class HeuristicBot:
             "discard": disc_out,
             "new_suit": suit_out,
             "new_contract": cont_out,
-            "chat": talk_kitty(old_t, old_c, suit_out, cont_out),
+            "chat": talk_kitty(old_t, old_c, suit_out, cont_out, state=state, seat=seat, chat_log=chat_log),
             "thought": f"버린 패: {[format_card_symbol(c) for c in disc_out]} -> {cont_out}{suit_out}",
         }
 
     @staticmethod
-    def choose_friend(state: GameState, seat: int) -> dict[str, Any]:
+    def choose_friend(
+        state: GameState, seat: int, chat_log: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any]:
         hand = state.hands[seat]
         excluded = set(hand) | set(state.discarded)
         trump = state.trump
@@ -475,10 +481,10 @@ class HeuristicBot:
 
         if mighty not in excluded:
             spec = {"type": "card", "card": mighty}
-            return {**spec, "chat": talk_friend(trump, spec), "thought": "마이티 보유자 프렌드 지정"}
+            return {**spec, "chat": talk_friend(trump, spec, state=state, seat=seat, chat_log=chat_log), "thought": "마이티 보유자 프렌드 지정"}
         if JOKER not in excluded:
             spec = {"type": "card", "card": JOKER}
-            return {**spec, "chat": talk_friend(trump, spec), "thought": "조커 보유자 프렌드 지정"}
+            return {**spec, "chat": talk_friend(trump, spec, state=state, seat=seat, chat_log=chat_log), "thought": "조커 보유자 프렌드 지정"}
 
         # Check Solo No-Friend when holding both Mighty & Joker
         disc_pts = sum(1 for c in state.discarded if is_point_card(c))
@@ -487,7 +493,7 @@ class HeuristicBot:
         wf_res = analyze_declarer_contract(hand, trump or "S", c_val, is_no_friend=False, discarded_pts=disc_pts, post_kitty=True)
         if nf_res["actual_win_prob"] >= 0.82 and nf_res["actual_ev"] > wf_res["actual_ev"] + 4.0:
             spec = {"type": "none"}
-            return {**spec, "chat": talk_friend(trump, spec), "thought": "마이티·조커 독점 + 압도적 승률로 노프렌드 x2"}
+            return {**spec, "chat": talk_friend(trump, spec, state=state, seat=seat, chat_log=chat_log), "thought": "마이티·조커 독점 + 압도적 승률로 노프렌드 x2"}
 
         # Call highest missing Trump/off-suit honor not in hand or discarded kitty
         candidates: list[str] = []
@@ -498,16 +504,18 @@ class HeuristicBot:
         for card in candidates:
             if card != mighty and card not in excluded:
                 spec = {"type": "card", "card": card}
-                return {**spec, "chat": talk_friend(trump, spec), "thought": f"핵심 승수 {format_card_symbol(card)} 보유자 프렌드 지정"}
+                return {**spec, "chat": talk_friend(trump, spec, state=state, seat=seat, chat_log=chat_log), "thought": f"핵심 승수 {format_card_symbol(card)} 보유자 프렌드 지정"}
         spec = {"type": "first_trick"}
-        return {**spec, "chat": talk_friend(trump, spec), "thought": "초구 승자 프렌드"}
+        return {**spec, "chat": talk_friend(trump, spec, state=state, seat=seat, chat_log=chat_log), "thought": "초구 승자 프렌드"}
 
     @staticmethod
     def choose_play(
         state: GameState, seat: int, chat_log: list[dict[str, Any]] | None = None
     ) -> dict[str, Any]:
-        move = HeuristicBot._choose_play_core(state, seat, chat_log)
-        chat, bluff_tag = talk_play(state, seat, move["card"], bool(move.get("joker_call", False)))
+        move = HeuristicBot._choose_play_core(state, seat)
+        chat, bluff_tag = talk_play(
+            state, seat, move["card"], bool(move.get("joker_call", False)), chat_log=chat_log
+        )
         thought = move["thought"]
         if bluff_tag:
             thought = f"{thought} | [{bluff_tag}]"
@@ -517,6 +525,7 @@ class HeuristicBot:
     def _choose_play_core(
         state: GameState, seat: int, chat_log: list[dict[str, Any]] | None = None
     ) -> dict[str, Any]:
+        del chat_log  # Table talk is purely for fun; card decisions ignore opponents' chat claims
         legal = legal_plays(state, seat)
         if len(legal) == 1:
             js_def = valid_joker_lead_suits(state)[0]
@@ -525,7 +534,6 @@ class HeuristicBot:
         hand = state.hands[seat]
         seen = _seen_cards(state, seat)
         voids = _public_voids(state)
-        signals = _extract_chat_signals(state, seat, chat_log)
         ruling = _known_ruling_seats(state, seat)
         mighty = mighty_card(state.trump)
         jc_card = joker_call_card(state.trump)
@@ -641,13 +649,12 @@ class HeuristicBot:
             # Trigger JokerCall if enemy might hold JOKER
             joker_held_by_ally = seat in ruling and f_card == JOKER
             if jc_card in legal and state.trick_num >= 2 and JOKER not in seen and not joker_held_by_ally:
-                j_note = "테이블 토크 조커 의심자 견제" if signals["joker_suspects"] else "미출현 조커 견제"
                 return {
                     "card": jc_card,
                     "joker_suit": allowed_js[0],
                     "joker_call": True,
                     "chat": "조커콜!",
-                    "thought": j_note,
+                    "thought": "미출현 조커 견제",
                 }
 
             # Boss card leads (checking enemy void / ruff risk when enemy trumps remain)
@@ -687,7 +694,7 @@ class HeuristicBot:
                             "chat": f"{format_card_symbol(c)} 냅니다.",
                             "thought": "해당 무늬 최고패(보스) 리드",
                         }
-                    enemy_void = any(s in voids[e] for e in enemies) or (s in signals["claimed_void_suits"])
+                    enemy_void = any(s in voids[e] for e in enemies)
                     seen_in_s = sum(1 for hr in RANKS if f"{s}{hr}" in seen)
                     if not enemy_void and seen_in_s <= 6:
                         return {

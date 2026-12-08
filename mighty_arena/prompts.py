@@ -21,7 +21,7 @@ from .rules import (
 )
 from .table_talk import SEAT_NICKNAMES, seat_tag
 
-CHAT_PLACEHOLDER = "<짧은 동아리방 한마디 (15~35자, 단순 행동 중계 금지, 잠잠할 땐 \"\")>"
+CHAT_PLACEHOLDER = "<재치있는 동아리방 티키타카 멘트 (30~70자, 앞사람 발언 받아치기 환영, 단순 행동 중계 금지, 잠잠할 땐 \"\")>"
 
 CORE_FORMAT_RULE = (
     "[CORE RULES & OUTPUT]\n"
@@ -29,8 +29,7 @@ CORE_FORMAT_RULE = (
     "- Seats: S0=이재명, S1=트럼프, S2=시진핑, S3=푸틴, S4=마크롱. In Korean 'chat', address others naturally as '트럼프님', '마크롱님', etc. (friendly Mighty club-room vibe, NOT stiff political speeches).\n"
     "- Clock: 10s base + remaining 100s game bank. Timeout forces a RANDOM legal card (makes winning nearly impossible).\n"
     "- Output: Reply with ONLY one valid JSON object.\n"
-    "- Chat & Bluffing: Keep 'chat' BRIEF & PUNCHY — at most ONE short Korean sentence/clause (~15-35 chars, half a line) in lively club-room banter, and output \"\" (silent) on ~50-60% of routine turns so table talk stays snappy! NEVER write dry move narration ('패스합니다', '13♠ 부릅니다', '♤5 냅니다') or multi-sentence monologues. You MAY intentionally lie/bluff (pretend to be Friend, fake voids/strength, or bluff Mighty/Joker/JokerCall); note your deception intent in 'thought'.\n"
-    "- TABLE TALK REASONING: Factor 'Table talk' into your decisions (infer Friend identity, voids, or key cards), but cross-check claims against actual bids and plays since opponents may lie.\n"
+    "- Chat & Witty Tiki-Taka (Pure Fun, No Score Penalty): Table talk is purely for club-room fun and showmanship! Write 1-2 witty Korean sentences/clauses (~30-70 chars, max 120) that actively bounce off, tease, or reply to recent remarks in 'Table talk' by name ('트럼프님', '마크롱님', etc.)—playful bluffing, trash-talk, and comic reactions are all welcome, and output \"\" on ~45-55% of quiet routine turns so banter flows naturally. NEVER write dry move narration ('패스합니다', '13♠ 부릅니다', '♤5 냅니다'). Do NOT trust opponents' chat claims for card-play decisions; rely strictly on actual bids and played cards.\n"
     "- Thought/Plan: Write 'thought'/'plan' in whichever language is easiest for you to think and remember.\n"
     "- Card Notation: In 'chat'/'thought', use ♠ ♥ ♣ ◆ for point cards (10,J,Q,K,A) and ♤ ♡ ♧ ◇ for 2..9 (e.g. ♠A, ♧3). In JSON 'card' fields, use canonical IDs ('SA', 'C3', 'JOKER')."
 )

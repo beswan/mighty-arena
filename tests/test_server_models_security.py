@@ -17,6 +17,7 @@ from mighty_arena.orchestrator import MatchOrchestrator
 from mighty_arena.prompts import build_trick_prompt
 from mighty_arena.rules import TrickPlay, deal_game, sort_hand
 from mighty_arena.server import ArenaServer
+from mighty_arena.table_talk import _craft_retort, talk_play
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -467,7 +468,26 @@ class TestBayesNashBiddingAndDefense(unittest.TestCase):
                 orch.runner.call = _long_chat  # type: ignore[method-assign]
                 await orch._call_seat(0, "prompt", lambda: {"action": "pass"})
                 self.assertEqual(len(orch.chat_log), 1)
-                self.assertLessEqual(len(orch.chat_log[0]["chat"]), 60)
+                self.assertGreater(len(orch.chat_log[0]["chat"]), 60)
+                self.assertLessEqual(len(orch.chat_log[0]["chat"]), 120)
+
+                # Interactive tiki-taka retorts address prior speakers and have rich ~30-75+ char length
+                retort = _craft_retort(1, "오늘 판 크게 벌려봅니다 런 각!")
+                self.assertIn("트럼프님", retort)
+                self.assertGreaterEqual(len(retort), 28)
+
+                st = deal_game(1, 0, seed=9)
+                st.phase = "trick_play"
+                st.declarer = 0
+                st.trump = "S"
+                prior = [{"seat": 2, "chat": "패가 북극 시베리아급이라 구경합니다", "game": 1}]
+                lines = [
+                    talk_play(st, 1, "C4", False, event="normal", chat_log=prior)[0]
+                    for _ in range(40)
+                ]
+                non_empty = [ln for ln in lines if ln]
+                self.assertTrue(non_empty)
+                self.assertTrue(any("시진핑님" in ln and len(ln) >= 28 for ln in non_empty))
 
         asyncio.run(_run())
 

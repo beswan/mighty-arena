@@ -541,7 +541,7 @@ class MatchOrchestrator:
                 prefix = f"[폴백: {fallback_reason[:90]}]"
                 result_obj["thought"] = f"{prefix} {orig_thought}".strip()
 
-        chat = format_cards_in_text(str(result_obj.get("chat") or "").strip()[:60])
+        chat = format_cards_in_text(str(result_obj.get("chat") or "").strip()[:120])
         thought = format_cards_in_text(str(result_obj.get("thought") or "").strip()[:300])
         if chat:
             self.chat_log.append(
@@ -559,6 +559,7 @@ class MatchOrchestrator:
                     "seat": seat,
                     "name": self.seat_names[seat],
                     "thought": thought,
+                    "game": self.game_num,
                     "timed_out": timed_out,
                     "elapsed": round(elapsed, 1),
                 }
@@ -701,10 +702,10 @@ class MatchOrchestrator:
 
                 def _bid_fallback(s: int = turn) -> dict[str, Any]:
                     if self.seat_models[s] == "mock:omniscient":
-                        return OmniscientBot.choose_bid(self.state, s)
+                        return OmniscientBot.choose_bid(self.state, s, self.chat_log)
                     if self.seat_models[s] == "mock:xiao":
-                        return XiaoBot.choose_bid(self.state, s)
-                    return HeuristicBot.choose_bid(self.state, s)
+                        return XiaoBot.choose_bid(self.state, s, self.chat_log)
+                    return HeuristicBot.choose_bid(self.state, s, self.chat_log)
 
                 obj, _ = await self._call_seat(turn, prompt, _bid_fallback)
                 action = obj.get("action")
@@ -746,10 +747,10 @@ class MatchOrchestrator:
 
         def _kitty_fallback() -> dict[str, Any]:
             if self.seat_models[declarer] == "mock:omniscient":
-                return OmniscientBot.choose_kitty(self.state, declarer)
+                return OmniscientBot.choose_kitty(self.state, declarer, self.chat_log)
             if self.seat_models[declarer] == "mock:xiao":
-                return XiaoBot.choose_kitty(self.state, declarer)
-            return HeuristicBot.choose_kitty(self.state, declarer)
+                return XiaoBot.choose_kitty(self.state, declarer, self.chat_log)
+            return HeuristicBot.choose_kitty(self.state, declarer, self.chat_log)
 
         k_obj, _ = await self._call_seat(
             declarer, build_kitty_prompt(self.state, declarer, self.chat_log), _kitty_fallback
@@ -785,10 +786,10 @@ class MatchOrchestrator:
 
         def _friend_fallback() -> dict[str, Any]:
             if self.seat_models[declarer] == "mock:omniscient":
-                return OmniscientBot.choose_friend(self.state, declarer)
+                return OmniscientBot.choose_friend(self.state, declarer, self.chat_log)
             if self.seat_models[declarer] == "mock:xiao":
-                return XiaoBot.choose_friend(self.state, declarer)
-            return HeuristicBot.choose_friend(self.state, declarer)
+                return XiaoBot.choose_friend(self.state, declarer, self.chat_log)
+            return HeuristicBot.choose_friend(self.state, declarer, self.chat_log)
 
         f_obj, _ = await self._call_seat(
             declarer, build_friend_prompt(self.state, declarer, self.chat_log), _friend_fallback
@@ -832,6 +833,7 @@ class MatchOrchestrator:
                         "seat": ls,
                         "name": self.seat_names[ls],
                         "thought": f"[자동 클레임 근거] {self.state.claim_reason}",
+                        "game": self.game_num,
                         "timed_out": False,
                         "elapsed": 0.0,
                     }
@@ -849,9 +851,9 @@ class MatchOrchestrator:
 
             def _play_fallback(leg: list[str] = legal, s: int = seat) -> dict[str, Any]:
                 if self.seat_models[s] == "mock:omniscient":
-                    return OmniscientBot.choose_play(self.state, s)
+                    return OmniscientBot.choose_play(self.state, s, chat_log=self.chat_log)
                 if self.seat_models[s] == "mock:xiao":
-                    return XiaoBot.choose_play(self.state, s)
+                    return XiaoBot.choose_play(self.state, s, self.chat_log)
                 return HeuristicBot.choose_play(self.state, s, self.chat_log)
 
             prompt = build_trick_prompt(
